@@ -178,6 +178,19 @@ jobs:
           grep -q "zh_probe_crumb" "$SRC/GeneralsMD/Code/Tests/frame_selfcheck_main.cpp"
           grep -q "frame-result.txt" "$SRC/GeneralsMD/Code/Tests/frame_selfcheck_main.cpp"
           echo "frame entry patch applied; SHARED library wiring + entry TU + crumb instrumentation + result-file plumbing present"
+          # C2 Mali tolerance patch, Phase 1 (test TU only — no production
+          # shader, no engine source): foam bounds .001/.01, exact-zero
+          # diagnostic printf, :638 blend/ocean agreement tracker, split
+          # refinement counters. Android-guarded; desktop gates byte-identical.
+          # Phase 2 (:689/:719/:638 bounds at 3x measured) waits on the next
+          # complete device run's ocean maxima — do not guess them.
+          git -C "$SRC" apply --check "$PWD/probe/patches/reforged-frame-selfcheck-mali-tolerances.patch"
+          git -C "$SRC" apply "$PWD/probe/patches/reforged-frame-selfcheck-mali-tolerances.patch"
+          grep -q "CHECK(decodedCompositionError<.001)" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
+          grep -q "CHECK(contactTinyChange<.01f" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
+          grep -q "max_blend_ocean_agreement" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
+          grep -q "CHECK(cpu_refinements>=1)" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
+          echo "Mali tolerance patch (Phase 1) applied; foam bounds + diagnostic + trackers present"
           # Vendor the pinned archives exactly as C1 did (vendor.sh
           # downloads them from their pinned URLs).
           bash "$SRC/GeneralsMD/Code/Tools/vendor.sh"
@@ -283,19 +296,33 @@ jobs:
             grep -q 'androidx.core.view.WindowCompat' "$PWD/host-java-sdl/org/libsdl/app/SDLActivity.java"
             echo "JAVA_SRC_DIR=$PWD/host-java-sdl" >> "$GITHUB_ENV"
             echo "Packaging the HOST shell's staged SDL Java (3.4.2 + host patches) against the 3.4.16 native library"
-            # The host's staged SDLActivity is adapted to AndroidX Core
-            # (WindowCompat) — the game's own pin, androidx.core:core:1.13.1
-            # (android/app/build.gradle). Its classes must be compiled
-            # against AND dexed into the probe APK.
-            curl -sL -o core.aar "https://dl.google.com/dl/android/maven2/androidx/core/core/1.13.1/core-1.13.1.aar"
-            echo "${ANDROIDX_CORE_AAR_SHA256}  core.aar" | sha256sum -c -
-            unzip -q core.aar classes.jar -d core-aar
-            echo "EXTRA_CP=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
-            echo "EXTRA_DEX_JARS=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
           else
-            echo "JAVA_SRC_DIR=$SDL_SOURCE_DIR/android-project/app/src/main/java" >> "$GITHUB_ENV"
-            echo "Packaging SDL 3.4.16's own Java"
+            # C4: upstream's Java ships vanilla — stage it, then lay the
+            # gesture-nav-back adaptation over SDLActivity.java. The
+            # patched file (probe/patches/c4-gesture-3416-patched-SDLActivity.java)
+            # is the host's gesture patch applied to THIS pinned 3.4.16
+            # SDLActivity.java (verified locally: diff vs the pinned zip
+            # touches only the system-UI/gesture area; its only AndroidX
+            # dependency is androidx.core.view, i.e. core-1.13.1.aar,
+            # fetched below for both variants).
+            mkdir -p "$PWD/upstream-java-sdl/org/libsdl/app"
+            cp "$SDL_SOURCE_DIR/android-project/app/src/main/java/org/libsdl/app/"*.java "$PWD/upstream-java-sdl/org/libsdl/app/"
+            cp "$PWD/probe/patches/c4-gesture-3416-patched-SDLActivity.java" "$PWD/upstream-java-sdl/org/libsdl/app/SDLActivity.java"
+            grep -q 'androidx.core.view.WindowCompat' "$PWD/upstream-java-sdl/org/libsdl/app/SDLActivity.java"
+            echo "JAVA_SRC_DIR=$PWD/upstream-java-sdl" >> "$GITHUB_ENV"
+            echo "Packaging SDL 3.4.16's own Java + the C4 gesture-nav-back SDLActivity"
           fi
+          # Both Java variants need AndroidX Core: the host's staged
+          # SDLActivity (3.4.2 + host patch) and the upstream variant
+          # with the C4 gesture SDLActivity both import
+          # androidx.core.view.WindowCompat — the game's own pin,
+          # androidx.core:core:1.13.1 (android/app/build.gradle). Its
+          # classes must be compiled against AND dexed into the probe APK.
+          curl -sL -o core.aar "https://dl.google.com/dl/android/maven2/androidx/core/core/1.13.1/core-1.13.1.aar"
+          echo "${ANDROIDX_CORE_AAR_SHA256}  core.aar" | sha256sum -c -
+          unzip -q core.aar classes.jar -d core-aar
+          echo "EXTRA_CP=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
+          echo "EXTRA_DEX_JARS=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
 
       - name: Fetch pinned standalone R8 (dexer)
         run: |
