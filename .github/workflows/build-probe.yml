@@ -60,6 +60,7 @@ env:
   REFORGED_PIN: 61dbc593fb4eecb7af891b80c4c491c3ad2b791d
   ENGINE_NDK_VERSION: 27.2.12479018
   ANDROIDX_CORE_AAR_SHA256: 2c27de199535675005553066597a4b20fa1eea7c228ab4ef6b32b5fe39ca1f59
+  ANDROIDX_COLLECTION_JAR_SHA256: 9c8d117b5c2bc120a1cdfeb857e05b495b16c36013570372a708f7827e3ac9f9
   R8_JAR_URL: https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.5.35/r8-8.5.35.jar
   R8_JAR_SHA256: 4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294
 
@@ -321,8 +322,17 @@ jobs:
           curl -sL -o core.aar "https://dl.google.com/dl/android/maven2/androidx/core/core/1.13.1/core-1.13.1.aar"
           echo "${ANDROIDX_CORE_AAR_SHA256}  core.aar" | sha256sum -c -
           unzip -q core.aar classes.jar -d core-aar
-          echo "EXTRA_CP=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
-          echo "EXTRA_DEX_JARS=$PWD/core-aar/classes.jar" >> "$GITHUB_ENV"
+          # core 1.13.1's POM declares a runtime dependency on
+          # androidx.collection:collection:1.0.0 (a plain JAR artifact).
+          # Dexing core without it leaves SimpleArrayMap & friends out of
+          # the APK, and the first WindowInsetsControllerCompat creation
+          # kills the process with NoClassDefFoundError (owner's device
+          # trace, probe run #11: the frame half died on it). Fetch it and
+          # put it on both the compile classpath and the dex inputs.
+          curl -sL -o collection.jar "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.0.0/collection-1.0.0.jar"
+          echo "${ANDROIDX_COLLECTION_JAR_SHA256}  collection.jar" | sha256sum -c -
+          echo "EXTRA_CP=$PWD/core-aar/classes.jar:$PWD/collection.jar" >> "$GITHUB_ENV"
+          echo "EXTRA_DEX_JARS=$PWD/core-aar/classes.jar $PWD/collection.jar" >> "$GITHUB_ENV"
 
       - name: Fetch pinned standalone R8 (dexer)
         run: |
