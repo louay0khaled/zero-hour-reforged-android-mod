@@ -1398,14 +1398,14 @@ index 3e937858..cbf84300 100644
  	//Floating Text Data
 diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/UserUiScale.h b/GeneralsMD/Code/GameEngine/Include/GameClient/UserUiScale.h
 new file mode 100644
-index 00000000..8fb6161b
+index 00000000..56d52ecc
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngine/Include/GameClient/UserUiScale.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,62 @@
 +#pragma once
 +
 +// User interface scale (v1.29, owner's order 2026-11-20): the launcher's
-+// "interface size" slider saves GXUiScale (percent, 100-200) in Options.ini --
++// "interface size" slider saves GXUiScale (percent, 100-300 since v1.30.9) in Options.ini --
 +// the contract MYSOREZ's launcher and its GXUiScale feature used. Our launcher
 +// activity reads that value from our own user folder's Options.ini and passes
 +// it to the engine as the GX_UI_SCALE environment variable; this factor is
@@ -1433,11 +1433,36 @@ index 00000000..8fb6161b
 +		if( env )
 +		{
 +			const Int percent = atoi( env );
-+			if( percent > 100 && percent <= 200 )
++			if( percent > 100 && percent <= 300 )
 +				s_factor = percent / 100.0f;
 +		}
 +	}
 +	return s_factor;
++}
++
++// The owner's bar-height cap (v1.30.9, his «حدّ ارتفاع الشريط» setting beside
++// the interface-size slider): the control bar's grown height may not pass
++// this fraction of the display height. The launcher saves GXBarCap in
++// Options.ini and passes it as the GX_BAR_CAP environment variable, the
++// same route as GX_UI_SCALE. Unset or invalid means the default, half the
++// screen (0.52); the shipped choices are 0.52 / 0.65 / 1.0. Consumed by
++// ControlBarUniformScaleFor / ControlBarHudScaleFor, which also keep the
++// cap from ever shrinking the bar below its unscaled size.
++inline Real UserUiBarCapFactor( void )
++{
++	static Real s_cap = -1.0f;
++	if( s_cap < 0.0f )
++	{
++		s_cap = 0.52f;
++		const char *env = getenv( "GX_BAR_CAP" );
++		if( env )
++		{
++			const Real value = (Real)atof( env );
++			if( value > 0.0f && value <= 1.0f )
++				s_cap = value;
++		}
++	}
++	return s_cap;
 +}
 diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/View.h b/GeneralsMD/Code/GameEngine/Include/GameClient/View.h
 index afd06b34..3256b9f2 100644
@@ -1709,7 +1734,7 @@ index aa7efb26..b70ed8a8 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
-index 951d3d8a..5d4d27eb 100644
+index 951d3d8a..4a112f17 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
 @@ -76,6 +76,7 @@
@@ -1745,7 +1770,7 @@ index 951d3d8a..5d4d27eb 100644
  	m_rightHUDWindow = NULL;
  	m_rightHUDCameoWindow = NULL;
  	for( i = 0; i < MAX_RIGHT_HUD_UPGRADE_CAMEOS; i++ )
-@@ -1502,8 +1514,15 @@ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
+@@ -1502,8 +1514,26 @@ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
  	const Real loadScaleX = (Real)displayWidth / CONTROL_BAR_DESIGN_W;
  	const Real loadScaleY = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
  	const Real s = loadScaleX < loadScaleY ? loadScaleX : loadScaleY;
@@ -1754,33 +1779,55 @@ index 951d3d8a..5d4d27eb 100644
 +	const Real base = s < 1.0f ? 1.0f : s;
 +
 +	// The owner's interface size (UserUiScale.h): grow the one HUD scale with
-+	// it, never past the display's own horizontal stretch.
++	// it, never past the display's own horizontal stretch, and never past
++	// his bar-height cap (GX_BAR_CAP): the bar stands (DESIGN_H - DESIGN_TOP)
++	// design pixels tall, so the scale that puts it at the capped fraction
++	// of the display height is that fraction times the display height over
++	// the bar's design height. A cap at or below the unscaled size is
++	// ignored -- the setting may only limit growth, never shrink the bar.
 +	const Real user = UserUiScaleFactor();
 +	if( user <= 1.0f )
 +		return base;
-+	const Real grown = base * user;
-+	return grown < loadScaleX ? grown : loadScaleX;
++	Real grown = base * user;
++	if( grown > loadScaleX )
++		grown = loadScaleX;
++	const Real capScale = UserUiBarCapFactor() * (Real)displayHeight
++		/ ( CONTROL_BAR_DESIGN_H - CONTROL_BAR_DESIGN_TOP );
++	if( capScale > base && grown > capScale )
++		grown = capScale;
++	return grown;
  }
  
  //-------------------------------------------------------------------------------------------------
-@@ -1518,7 +1537,15 @@ Real ControlBarUniformScale( void )
+@@ -1518,7 +1548,26 @@ Real ControlBarUniformScale( void )
  //-------------------------------------------------------------------------------------------------
  Real ControlBarHudScaleFor( Int displayWidth, Int displayHeight )
  {
 -	return (Real)displayHeight / CONTROL_BAR_DESIGN_H * CONTROL_BAR_HUD_PERCENT / 100.0f;
 +	const Real base = (Real)displayHeight / CONTROL_BAR_DESIGN_H * CONTROL_BAR_HUD_PERCENT / 100.0f;
 +
-+	// The owner's interface size (UserUiScale.h), capped like the bar's scale.
++	// The owner's interface size (UserUiScale.h), capped like the bar's
++	// scale -- the horizontal cap, and the same bar-height cap (GX_BAR_CAP),
++	// so the HUD pieces the bar places grow exactly as far as the bar does.
 +	const Real user = UserUiScaleFactor();
 +	if( user <= 1.0f || displayWidth <= 0 )
 +		return base;
-+	const Real cap = (Real)displayWidth / CONTROL_BAR_DESIGN_W * CONTROL_BAR_HUD_PERCENT / 100.0f;
-+	const Real grown = base * user;
++	Real effUser = user;
++	const Real loadScaleX = (Real)displayWidth / CONTROL_BAR_DESIGN_W;
++	const Real loadScaleY = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
++	const Real uniform = loadScaleX < loadScaleY ? loadScaleX : loadScaleY;
++	const Real baseFloor = uniform < 1.0f ? 1.0f : uniform;
++	const Real capScale = UserUiBarCapFactor() * (Real)displayHeight
++		/ ( CONTROL_BAR_DESIGN_H - CONTROL_BAR_DESIGN_TOP );
++	if( capScale > baseFloor && effUser > capScale / baseFloor )
++		effUser = capScale / baseFloor;
++	const Real cap = loadScaleX * CONTROL_BAR_HUD_PERCENT / 100.0f;
++	const Real grown = base * effUser;
 +	return grown < cap ? grown : cap;
  }
  
  //-------------------------------------------------------------------------------------------------
-@@ -2257,6 +2284,18 @@ void ControlBar::layoutPanels( void )
+@@ -2257,6 +2306,18 @@ void ControlBar::layoutPanels( void )
  
  }  // end layoutPanels
  
@@ -1799,7 +1846,7 @@ index 951d3d8a..5d4d27eb 100644
  /// every place layoutPanels remembers for a window and everything under it, moved across by dx
  static void shiftPlaces( GameWindow *window, Int dx )
  {
-@@ -2445,6 +2484,9 @@ void ControlBar::init( void )
+@@ -2445,6 +2506,9 @@ void ControlBar::init( void )
  	// TheCommandStore loaded the buttons and sets before the game logic existed; their images are ours
  	postProcessCommands();
  
@@ -1809,7 +1856,7 @@ index 951d3d8a..5d4d27eb 100644
  	// Init the scheme manager, this will call it's won INI init funciton.
  	m_controlBarSchemeManager = NEW ControlBarSchemeManager;
  	m_controlBarSchemeManager->init();
-@@ -2472,6 +2514,13 @@ void ControlBar::shutdownWindows( void )
+@@ -2472,6 +2536,13 @@ void ControlBar::shutdownWindows( void )
  	}
  	m_scienceLayout = NULL;
  
@@ -1823,7 +1870,7 @@ index 951d3d8a..5d4d27eb 100644
  	if( m_buildToolTipLayout )
  	{
  		m_buildToolTipLayout->destroyWindows();
-@@ -2569,6 +2618,10 @@ void ControlBar::initWindows( void )
+@@ -2569,6 +2640,10 @@ void ControlBar::initWindows( void )
  		m_scienceLayout = TheWindowManager->winCreateLayout("GeneralsExpPoints.wnd");
  		m_scienceLayout->hide(TRUE);
  
@@ -1834,7 +1881,7 @@ index 951d3d8a..5d4d27eb 100644
  		//
  		// The rank screen is one painting with the science cameos placed on it, authored at
  		// 210..604 x 3..434.  Stretched separately in x and y it is a third too wide on a 16:9
-@@ -2820,6 +2873,7 @@ void ControlBar::initWindows( void )
+@@ -2820,6 +2895,7 @@ void ControlBar::initWindows( void )
  //-------------------------------------------------------------------------------------------------
  void ControlBar::reset( void )
  {
@@ -1842,7 +1889,7 @@ index 951d3d8a..5d4d27eb 100644
  	hideSpecialPowerShortcut();
  	// do not destroy the rally drawable, it will get destroyed with everythign else during a reset
  	m_rallyPointDrawableID = INVALID_DRAWABLE_ID;
-@@ -2963,11 +3017,52 @@ void ControlBar::update( void )
+@@ -2963,11 +3039,52 @@ void ControlBar::update( void )
  
  
  	// every other use of m_buildToolTipLayout is null-guarded; this one was not
@@ -1895,7 +1942,7 @@ index 951d3d8a..5d4d27eb 100644
  /*
  	else if( m_buildToolTipLayout )
  	{
-@@ -4410,6 +4505,122 @@ void ControlBar::postProcessCommands( void )
+@@ -4410,6 +4527,122 @@ void ControlBar::postProcessCommands( void )
  	}
  }
  
@@ -3696,11 +3743,81 @@ index f8077f5b..4271f9f5 100644
  		// string not found
  		if( exists )
  			*exists = FALSE;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
+index 1af8f15c..74177896 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
+@@ -222,11 +222,46 @@ void GlobalLanguage::parseFontFileName( INI *ini, void * instance, void *store,
+ 	monkey->m_localFonts.push_front(asciiString);
+ }
+ 
++// The launcher's text-size slider (v1.30.9): it saves ResolutionFontAdjustment
++// in our own user folder's Options.ini, a file this engine never reads -- the
++// value used to die there, and only Language.ini's damping ever counted. The
++// launcher now passes the saved percent as the GX_FONT_ADJ environment
++// variable, and when present it takes the place of Language.ini's damping
++// below, with the donor's semantics (the percent over 100, 0-150). Unset
++// keeps Language.ini's value exactly as shipped.
++static Bool fontAdjustmentOverride( Real *out )
++{
++	static Int s_state = -1;	// -1 unread, 0 none, 1 set
++	static Real s_value = 0.0f;
++	if( s_state < 0 )
++	{
++		s_state = 0;
++		const char *env = getenv( "GX_FONT_ADJ" );
++		if( env && *env )
++		{
++			Real percent = (Real)atof( env );
++			if( percent < 0.0f )
++				percent = 0.0f;
++			if( percent > 150.0f )
++				percent = 150.0f;
++			s_value = percent / 100.0f;
++			s_state = 1;
++		}
++	}
++	if( s_state == 1 )
++		*out = s_value;
++	return s_state == 1;
++}
++
+ Int GlobalLanguage::adjustFontSize(Int theFontSize)
+ {
++	Real damping = m_resolutionFontSizeAdjustment;
++	Real overrideValue;
++	if( fontAdjustmentOverride( &overrideValue ) )
++		damping = overrideValue;
+ 	const Int size = adjustFontSizeForScreen( theFontSize, TheGlobalData->m_xResolution,
+-																						TheGlobalData->m_yResolution,
+-																						m_resolutionFontSizeAdjustment );
++												TheGlobalData->m_yResolution,
++												damping );
+ 	// EA's rate (Language.ini's damping) and EA's 2x cap
+ 	if( size > theFontSize * 2 )
+ 		return theFontSize * 2;
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
-index 1365fad6..773ca47f 100644
+index 1365fad6..842ac2df 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
-@@ -1587,6 +1587,20 @@ InGameUI::InGameUI()
+@@ -107,6 +107,16 @@
+ #include "GameClient/Shadow.h"
+ #include "GameClient/GlobalLanguage.h"
+ #include "GameClient/UIStyle.h"
++#include "GameClient/UserUiScale.h"
++
++// The event messages at the top left grow with the owner's interface size
++// (UserUiScale.h), up to twice their size -- corner text the fitted-layout
++// and control-bar scaling never reaches.
++static Int uiScaleHudFontSize( Int size )
++{
++	const Real factor = UserUiScaleFactor();
++	return (Int)( size * ( factor < 2.0f ? factor : 2.0f ) + 0.5f );
++}
+ 
+ #include "GameNetwork/NetworkInterface.h"
+ 
+@@ -1587,6 +1597,20 @@ InGameUI::InGameUI()
  	}  // end for i
  
  	m_pendingGUICommand = NULL;
@@ -3721,7 +3838,7 @@ index 1365fad6..773ca47f 100644
  
  	// allocate an array for the placement icons
  	m_placeIcon = NEW Drawable* [ TheGlobalData->m_maxLineBuildObjects ];
-@@ -1995,11 +2009,38 @@ Bool InGameUI::isTimeFrozenWithoutTick( void ) const
+@@ -1995,11 +2019,38 @@ Bool InGameUI::isTimeFrozenWithoutTick( void ) const
  //-------------------------------------------------------------------------------------------------
  void InGameUI::handleRadiusCursor()
  {
@@ -3760,7 +3877,7 @@ index 1365fad6..773ca47f 100644
  		//
  		// if the mouse is in the radar window, the position in the world is that which is
  		// represented by the radar, otherwise we use the mouse position itself transformed
-@@ -2012,9 +2053,9 @@ void InGameUI::handleRadiusCursor()
+@@ -2012,9 +2063,9 @@ void InGameUI::handleRadiusCursor()
  												&& ThePlayerList->getLocalPlayer()->hasRadar()
  											);
  
@@ -3773,7 +3890,7 @@ index 1365fad6..773ca47f 100644
  
  
      if ( TheGlobalData->m_doubleClickAttackMove && m_duringDoubleClickAttackMoveGuardHintTimer > 0 )
-@@ -2046,6 +2087,242 @@ void InGameUI::triggerDoubleClickAttackMoveGuardHint( void )
+@@ -2046,6 +2097,242 @@ void InGameUI::triggerDoubleClickAttackMoveGuardHint( void )
  		m_duringDoubleClickAttackMoveGuardHintTimer = 11;
  }
  
@@ -4016,7 +4133,7 @@ index 1365fad6..773ca47f 100644
  
  //-------------------------------------------------------------------------------------------------
  /** Handle the placement "icons" that appear at the cursor when we're putting down a 
-@@ -3123,6 +3400,15 @@ void InGameUI::handleBuildPlacements( void )
+@@ -3123,6 +3410,15 @@ void InGameUI::handleBuildPlacements( void )
  
  			// location is the mouse position
  			loc = mouseIO->pos;
@@ -4032,7 +4149,7 @@ index 1365fad6..773ca47f 100644
  
  		}  // end else
  
-@@ -3383,6 +3669,24 @@ static Int radarFrameTop( void );
+@@ -3383,6 +3679,24 @@ static Int radarFrameTop( void );
  //-------------------------------------------------------------------------------------------------
  void InGameUI::preDraw( void )
  {
@@ -4057,7 +4174,16 @@ index 1365fad6..773ca47f 100644
  
  	// handle any "icons" for the act of building things and placing them in the world
  	handleBuildPlacements();
-@@ -7582,6 +7886,153 @@ void InGameUI::disregardDrawable( Drawable *draw )
+@@ -3952,7 +4266,7 @@ void InGameUI::addClassicMessage( const UnicodeString &text, const Color *color
+ 	added.frame = TheGameLogic->getFrame();
+ 	added.text = TheDisplayStringManager->newDisplayString();
+ 	added.text->setFont( TheFontLibrary->getFont( m_messageFont,
+-		TheGlobalLanguageData->adjustFontSize( m_messagePointSize ), m_messageBold ) );
++		uiScaleHudFontSize( TheGlobalLanguageData->adjustFontSize( m_messagePointSize ) ), m_messageBold ) );
+ 	added.text->setText( text );
+ 	added.color = ( m_classicMessages[ 1 ].text == NULL || m_classicMessages[ 1 ].color == color2 ) ? color1 : color2;
+ }
+@@ -7582,6 +7896,153 @@ void InGameUI::disregardDrawable( Drawable *draw )
  void InGameUI::postDraw( void )
  {
  	// drawHudOverlay is NOT called here - it goes on top of everything, see W3DInGameUI::draw
@@ -4211,7 +4337,7 @@ index 1365fad6..773ca47f 100644
  	m_hudCellDrawnPass = m_hudCellPass;
  	drawProductionList();
  	drawClassicMessages();
-@@ -8219,6 +8670,28 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
+@@ -8219,6 +8680,28 @@ void InGameUI::militarySubtitle( const AsciiString& label, Int duration )
  	m_militarySubtitle->lifetime = messageTimeout;
  	m_militarySubtitle->blockPos.x =  m_militarySubtitle->position.x = box.x + m_militaryCaptionPosition.x * multiplier.x;
  	m_militarySubtitle->blockPos.y =  m_militarySubtitle->position.y = box.y + m_militaryCaptionPosition.y * multiplier.y;
