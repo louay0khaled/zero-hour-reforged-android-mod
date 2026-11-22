@@ -1,5 +1,5 @@
 diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
-index 10a1f1d6..aa818fcf 100644
+index 10a1f1d6..cbe2e4fa 100644
 --- a/GeneralsMD/Code/CMakeLists.txt
 +++ b/GeneralsMD/Code/CMakeLists.txt
 @@ -871,6 +871,25 @@ set(GS_SECURESECONNECT  OFF CACHE BOOL "" FORCE)
@@ -52,7 +52,21 @@ index 10a1f1d6..aa818fcf 100644
  endif()
  target_include_directories(gameengine PUBLIC
    ${GE}/Include ${GE}/Include/Precompiled
-@@ -1670,6 +1699,14 @@ if(ZH_PLATFORM_POSIX)
+@@ -1554,9 +1583,11 @@ if(ZH_PLATFORM_POSIX)
+ 
+   # A3c's draws: through the device's D3D9 calls onto this machine's GPU, read back from the back buffer
+   # (77 without a GPU).
+-  add_executable(posix_gpu_draw_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_posix_gpu_draw.cpp)
++  # Host-note: dx11runtime_posix.cpp answers the Direct3D11_* entry points the PosixDevice9
++  # sun-shadow/post objects call (Build_Sun_Constants, SdlPostChain); without it the link fails.
++  add_executable(posix_gpu_draw_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_posix_gpu_draw.cpp ${WW}/WW3D2/dx11runtime_posix.cpp)
+   set_target_properties(posix_gpu_draw_selfcheck PROPERTIES CXX_STANDARD 17)
+-  target_include_directories(posix_gpu_draw_selfcheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
++  target_include_directories(posix_gpu_draw_selfcheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render ${WW}/WW3D2)
+   target_link_libraries(posix_gpu_draw_selfcheck PRIVATE posixd3d9 SDL3::SDL3-static)
+   add_test(NAME posix_gpu_draw_selfcheck COMMAND posix_gpu_draw_selfcheck)
+   set_tests_properties(posix_gpu_draw_selfcheck PROPERTIES SKIP_RETURN_CODE 77)
+@@ -1670,6 +1701,14 @@ if(ZH_PLATFORM_POSIX)
    # FFmpeg's own configure picks the host's architecture, so a build for another one (x86_64 on Apple
    # Silicon, run under Rosetta: E1's architecture axis) names it.  One at a time: configure builds one.
    set(FFMPEG_POSIX_ARCH "")
@@ -67,7 +81,7 @@ index 10a1f1d6..aa818fcf 100644
    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
      list(LENGTH CMAKE_OSX_ARCHITECTURES FFMPEG_ARCH_COUNT)
      if(NOT FFMPEG_ARCH_COUNT EQUAL 1)
-@@ -2047,6 +2084,14 @@ if(ZH_PLATFORM_POSIX)
+@@ -2047,6 +2086,14 @@ if(ZH_PLATFORM_POSIX)
    target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
    set_target_properties(generals PROPERTIES CXX_STANDARD 17)
    target_link_libraries(generals PRIVATE sdldevice installroot)
@@ -5794,6 +5808,73 @@ index 00000000..6fed18fd
 +	Bool lookAtRadarPoint(Int x, Int y);
 +
 +}  // namespace TouchInput
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h
+new file mode 100644
+index 00000000..8d39a1e2
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h
+@@ -0,0 +1,61 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm) — Zero Hour Reforged Android port
++**
++**	SunShadowStaticMerge.h — D1 (smoothness round B): merged sun-shadow draw for static casters.
++**
++**	Every frame the sun pass re-draws each caster through its whole render-object traversal.
++**	The static majority (structures and immobile objects) stands still while it does so, so
++**	their world-space positions are baked once into merged device buffers; per frame the
++**	verdict loop runs unchanged and the casters the cache holds are drawn with one indexed
++**	draw per buffer chunk instead of one traversal each.  Presentation only: no verdict,
++**	state or outcome of the pass changes, and a caster the cache does not hold — or whose
++**	fingerprint moved — renders exactly as it did before this file existed.
++**
++**	Kill switch: ZH_D1_MERGE=0 turns the whole mechanism off; the pass is then the old pass.
++*/
++#ifndef __SUN_SHADOW_STATIC_MERGE_H
++#define __SUN_SHADOW_STATIC_MERGE_H
++
++#include "Lib/BaseType.h"
++#include <unordered_map>
++#include <vector>
++
++class RenderObjClass;
++
++//-------------------------------------------------------------------------------------------------
++class SunShadowStaticMergeClass
++{
++public:
++	static SunShadowStaticMergeClass &instance();
++	static Bool enabled();	///< cached read of ZH_D1_MERGE (anything but "0" is on)
++
++	void reset();			///< drop every baked slice and device buffer (a new map owns new casters)
++	void beginFrame();		///< clear the per-frame compaction queues
++
++	/** True when this caster's shadow went into the frame's merged draw and the caller must
++			NOT render it the ordinary way.  False for anything not — or no longer — bakeable. */
++	Bool tryMerge( RenderObjClass *robj, UnsignedInt frame );
++
++	/** Issue the merged draws for everything tryMerge queued this frame, under the pass's own
++			states.  Returns how many casters were drawn merged. */
++	Int flush();
++
++	Int queuedCount() const { return m_queued; }
++	Int bakedCount() const;
++
++private:
++	struct Slice;
++	struct Chunk;
++
++	Bool bake( RenderObjClass *robj, UnsignedInt frame );
++	void dropSlice( Slice *slice, UnsignedInt frame );
++
++	std::vector<Slice *> m_slices;		///< every baked slice, dead ones included until a reset
++	std::vector<Chunk *> m_chunks;
++	std::unordered_map<RenderObjClass *, Slice *> m_byRobj;
++	std::unordered_map<RenderObjClass *, UnsignedInt> m_failedAt;	///< last failed bake frame per caster
++	Int m_queued;
++	Int m_bakesThisFrame;
++};
++
++#endif // __SUN_SHADOW_STATIC_MERGE_H
 diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DTouchButtonImages.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DTouchButtonImages.h
 new file mode 100644
 index 00000000..8b0e0880
@@ -13774,11 +13855,476 @@ index 855ac561..80a354c6 100644
  	else
  	{
  		textPos.x = origin.x + tData->leftMargin;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
+new file mode 100644
+index 00000000..94c08674
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
+@@ -0,0 +1,451 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm) — Zero Hour Reforged Android port
++**
++**	SunShadowStaticMerge.cpp — see SunShadowStaticMerge.h.  The bake walk, the fingerprint
++**	and the compaction live here; W3DVolumetricShadow's draw loop only consults the cache.
++**
++**	Why a baked shadow cannot go stale unnoticed: the slice records the drawable behind the
++**	caster, its posed bounding sphere, its LOD level and a hash of every sub-object transform
++**	in the LOD walk.  The drawable and the sphere are re-checked on every frame the caster is
++**	drawn, the hash every few frames; any mismatch drops the slice and the caster renders the
++**	ordinary way from that frame on.  A destroyed caster is simply never gathered again, so
++**	its slice is never queued — its shadow leaves the map the same frame the ordinary path
++**	would have left it.
++*/
++
++#include "W3DDevice/GameClient/SunShadowStaticMerge.h"
++
++#include "always.h"
++#include "WW3D2/dx8fvf.h"
++#include "WW3D2/dx8indexbuffer.h"
++#include "WW3D2/dx8vertexbuffer.h"
++#include "WW3D2/dx8wrapper.h"
++#include "WW3D2/hlod.h"
++#include "WW3D2/mesh.h"
++#include "WW3D2/meshmdl.h"
++#include "WW3D2/rendobj.h"
++#include "WW3D2/shader.h"
++#include "WW3D2/vertmaterial.h"
++#include "GameClient/Drawable.h"
++#include "W3DDevice/GameClient/Module/W3DModelDraw.h"
++
++#include <cstdlib>
++#include <cstring>
++
++// The engine's own buffers cap at 65535 vertices a piece; a chunk stays under that with room.
++static const UnsignedInt MERGE_CHUNK_MAX_VERTS = 60000;
++// A bake walks a whole model; a construction wave must not hitch the frame that starts it.
++static const Int MERGE_MAX_BAKES_PER_FRAME = 3;
++// A caster that failed to bake (animating, alpha-cut, skinned...) is retried this much later:
++// construction finishes, and a model that was mid-animation settles.
++static const UnsignedInt MERGE_RETRY_FRAMES = 300;
++// A dropped slice may earn one re-bake after this long; a second drop is for the match.
++static const UnsignedInt MERGE_REBAKE_FRAMES = 900;
++// The transform hash is re-walked on this stagger (frame + slice) % N == 0.
++static const UnsignedInt MERGE_HASH_STAGGER = 5;
++
++//-------------------------------------------------------------------------------------------------
++struct SunShadowStaticMergeClass::Slice
++{
++	RenderObjClass *robj;
++	const Drawable *drawable;	///< who stood behind the robj at bake time
++	Int chunk;
++	UnsignedInt indexStart;		///< range in the chunk's baked index array
++	UnsignedInt indexCount;
++	Int lodLevel;
++	Int subObjCount;
++	UnsignedInt transformHash;
++	SphereClass bound;			///< posed bounding sphere at bake time
++	UnsignedInt droppedAtFrame;	///< 0 while live
++	Int dropCount;
++};
++
++//-------------------------------------------------------------------------------------------------
++struct SunShadowStaticMergeClass::Chunk
++{
++	std::vector<Vector3> verts;				///< baked world positions
++	std::vector<UnsignedShort> indices;		///< baked indices, chunk-local vertex ids
++	std::vector<UnsignedShort> frameIndices;	///< this frame's compaction
++	DX8VertexBufferClass *vb;
++	DX8IndexBufferClass *scratch;
++	Bool vbDirty;
++
++	Chunk() : vb( NULL ), scratch( NULL ), vbDirty( true ) {}
++	~Chunk()
++	{
++		REF_PTR_RELEASE( vb );
++		REF_PTR_RELEASE( scratch );
++	}
++};
++
++//-------------------------------------------------------------------------------------------------
++SunShadowStaticMergeClass &SunShadowStaticMergeClass::instance()
++{
++	static SunShadowStaticMergeClass theMerge;
++	return theMerge;
++}
++
++//-------------------------------------------------------------------------------------------------
++Bool SunShadowStaticMergeClass::enabled()
++{
++	static Int cached = -1;
++	if (cached < 0)
++	{
++		const char *env = getenv( "ZH_D1_MERGE" );
++		cached = (env == NULL || env[ 0 ] != '0') ? 1 : 0;
++	}
++	return cached != 0;
++}
++
++//-------------------------------------------------------------------------------------------------
++void SunShadowStaticMergeClass::reset()
++{
++	for (size_t i = 0; i < m_chunks.size(); ++i)
++		delete m_chunks[ i ];
++	m_chunks.clear();
++	for (size_t i = 0; i < m_slices.size(); ++i)
++		delete m_slices[ i ];
++	m_slices.clear();
++	m_byRobj.clear();
++	m_failedAt.clear();
++	m_queued = 0;
++	m_bakesThisFrame = 0;
++}
++
++//-------------------------------------------------------------------------------------------------
++void SunShadowStaticMergeClass::beginFrame()
++{
++	for (size_t i = 0; i < m_chunks.size(); ++i)
++		m_chunks[ i ]->frameIndices.clear();
++	m_queued = 0;
++	m_bakesThisFrame = 0;
++}
++
++//-------------------------------------------------------------------------------------------------
++Int SunShadowStaticMergeClass::bakedCount() const
++{
++	Int live = 0;
++	for (size_t i = 0; i < m_slices.size(); ++i)
++		if (m_slices[ i ]->droppedAtFrame == 0)
++			++live;
++	return live;
++}
++
++//-------------------------------------------------------------------------------------------------
++// The bake walk.  One traversal serves both the bake (extract = true: positions are taken)
++// and the fingerprint re-check (extract = false: only the shape is hashed).  Sub-object
++// transforms in W3D are world transforms once the caster is posed — the gather posed every
++// DRAWN caster before the draw loop runs — so a mesh's positions go to world space through
++// its own transform alone, exactly as its own Render would place them.
++//-------------------------------------------------------------------------------------------------
++struct BakeSink
++{
++	std::vector<Vector3> verts;
++	std::vector<UnsignedShort> indices;
++	Int subObjects;
++	UnsignedInt hash;
++	Bool extract;
++	Bool ok;
++
++	BakeSink() : subObjects( 0 ), hash( 2166136261u ), extract( false ), ok( true ) {}
++};
++
++static void hashFloat( BakeSink &sink, float value )
++{
++	UnsignedInt bits;
++	memcpy( &bits, &value, sizeof( bits ) );
++	sink.hash = (sink.hash ^ bits) * 16777619u;
++}
++
++static void hashTransform( BakeSink &sink, const Matrix3D &tm )
++{
++	for (Int row = 0; row < 3; ++row)
++		for (Int col = 0; col < 4; ++col)
++			hashFloat( sink, tm[ row ][ col ] );
++}
++
++/** A sub-mesh may join the bake only if the ordinary path would draw it as a solid depth
++		caster: no skin (it deforms), no sort flag (it blends), no alpha test (its shadow is
++		cut by its texture — a baked positions-only fence would cast a solid wall's shadow)
++		and no blending.  The tests are MeshClass's own (mesh.cpp's translucency analysis). */
++static Bool meshCastsSolidShadow( MeshModelClass *model )
++{
++	if (model->Get_Flag( MeshModelClass::SORT ))
++		return false;
++	if (model->Has_Shader_Array( 0 ))
++	{
++		for (Int i = 0; i < model->Get_Polygon_Count(); ++i)
++		{
++			const ShaderClass shader = model->Get_Shader( i, 0 );
++			if (shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE)
++				return false;
++			if (shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO
++					|| shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE)
++				return false;
++		}
++		return true;
++	}
++	const ShaderClass shader = model->Get_Single_Shader( 0 );
++	if (shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE)
++		return false;
++	if (shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO
++			|| shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE)
++		return false;
++	return true;
++}
++
++static void bakeWalk( RenderObjClass *node, BakeSink &sink )
++{
++	if (!sink.ok || node == NULL)
++		return;
++	hashTransform( sink, node->Get_Transform() );
++	++sink.subObjects;
++	if (node->Class_ID() == RenderObjClass::CLASSID_MESH)
++	{
++		if (sink.extract)
++		{
++			MeshClass *mesh = (MeshClass *)node;
++			MeshModelClass *model = mesh->Peek_Model();
++			if (model == NULL || model->Get_Flag( MeshGeometryClass::SKIN )
++					|| !meshCastsSolidShadow( model ))
++			{
++				sink.ok = false;
++				return;
++			}
++			const Vector3 *verts = model->Get_Vertex_Array();
++			const TriIndex *polys = model->Get_Polygon_Array();
++			const Int vcount = model->Get_Vertex_Count();
++			const Int pcount = model->Get_Polygon_Count();
++			if (verts == NULL || polys == NULL || vcount <= 0 || pcount <= 0)
++			{
++				sink.ok = false;
++				return;
++			}
++			const Matrix3D &tm = node->Get_Transform();
++			const UnsignedShort base = (UnsignedShort)sink.verts.size();
++			sink.verts.resize( sink.verts.size() + vcount );
++			for (Int v = 0; v < vcount; ++v)
++				Matrix3D::Transform_Vector( tm, verts[ v ], &sink.verts[ base + v ] );
++			const UnsignedShort *tri = (const UnsignedShort *)polys;
++			for (Int p = 0; p < pcount * 3; ++p)
++				sink.indices.push_back( (UnsignedShort)(base + tri[ p ]) );
++		}
++		return;	// a mesh has no sub-objects of its own
++	}
++	const Int n = node->Get_Num_Sub_Objects();
++	for (Int i = 0; i < n; ++i)
++		bakeWalk( node->Get_Sub_Object( i ), sink );
++}
++
++//-------------------------------------------------------------------------------------------------
++void SunShadowStaticMergeClass::dropSlice( Slice *slice, UnsignedInt frame )
++{
++	slice->droppedAtFrame = frame;
++	++slice->dropCount;
++}
++
++//-------------------------------------------------------------------------------------------------
++Bool SunShadowStaticMergeClass::bake( RenderObjClass *robj, UnsignedInt frame )
++{
++	HLodClass *hlod = (HLodClass *)robj;
++	// An animation in progress means the pose is not the pose: construction, a radar's
++	// sweep, an idle loop.  Manual-mode animations are posed by their owner and hold still.
++	if (hlod->Get_HTree() != NULL)
++	{
++		float animFrame, multiplier;
++		int frames, mode;
++		if (hlod->Peek_Animation_And_Info( animFrame, frames, mode, multiplier ) != NULL
++				&& mode != RenderObjClass::ANIM_MODE_MANUAL)
++			return false;
++	}
++	RenderObjClass *lod = hlod->Get_Current_LOD();
++	if (lod == NULL)
++		return false;
++
++	BakeSink sink;
++	sink.extract = true;
++	bakeWalk( lod, sink );
++	if (!sink.ok || sink.indices.empty() || sink.verts.size() > MERGE_CHUNK_MAX_VERTS)
++		return false;
++
++	// The chunk this caster's geometry joins: the last one with room, else a fresh one.
++	Chunk *chunk = NULL;
++	Int chunkIndex = -1;
++	if (!m_chunks.empty())
++	{
++		Chunk *last = m_chunks.back();
++		if (last->verts.size() + sink.verts.size() <= MERGE_CHUNK_MAX_VERTS)
++		{
++			chunk = last;
++			chunkIndex = (Int)m_chunks.size() - 1;
++		}
++	}
++	if (chunk == NULL)
++	{
++		chunk = new Chunk();
++		m_chunks.push_back( chunk );
++		chunkIndex = (Int)m_chunks.size() - 1;
++	}
++
++	Slice *slice = new Slice();
++	slice->robj = robj;
++	const DrawableInfo *info = (const DrawableInfo *)robj->Get_User_Data();
++	slice->drawable = info ? info->m_drawable : NULL;
++	slice->chunk = chunkIndex;
++	slice->indexStart = (UnsignedInt)chunk->indices.size();
++	slice->indexCount = (UnsignedInt)sink.indices.size();
++	slice->lodLevel = hlod->Get_LOD_Level();
++	slice->subObjCount = sink.subObjects;
++	slice->transformHash = sink.hash;
++	slice->bound = robj->Get_Bounding_Sphere();
++	W3DModelDraw::getPosedBoundingSphere( robj, slice->bound );
++	slice->droppedAtFrame = 0;
++	slice->dropCount = 0;
++
++	const UnsignedShort base = (UnsignedShort)chunk->verts.size();
++	chunk->verts.insert( chunk->verts.end(), sink.verts.begin(), sink.verts.end() );
++	for (size_t i = 0; i < sink.indices.size(); ++i)
++		chunk->indices.push_back( (UnsignedShort)(base + sink.indices[ i ]) );
++	chunk->vbDirty = true;
++
++	m_slices.push_back( slice );
++	m_byRobj[ robj ] = slice;
++	return true;
++}
++
++//-------------------------------------------------------------------------------------------------
++Bool SunShadowStaticMergeClass::tryMerge( RenderObjClass *robj, UnsignedInt frame )
++{
++	if (!enabled() || robj == NULL)
++		return false;
++	// The allowlist, all of it cheap: a part of another model is posed by its container and
++	// is never merged; only an HLod walks; only a structure or an immobile thing behind it
++	// bakes — vehicles, infantry and aircraft are excluded by those two kindofs.
++	if (robj->Get_Container() != NULL || robj->Class_ID() != RenderObjClass::CLASSID_HLOD)
++		return false;
++	const DrawableInfo *info = (const DrawableInfo *)robj->Get_User_Data();
++	const Drawable *drawable = info ? info->m_drawable : NULL;
++	if (drawable == NULL
++			|| (!drawable->isKindOf( KINDOF_STRUCTURE ) && !drawable->isKindOf( KINDOF_IMMOBILE )))
++		return false;
++
++	std::unordered_map<RenderObjClass *, Slice *>::iterator it = m_byRobj.find( robj );
++	Slice *slice = (it == m_byRobj.end()) ? NULL : it->second;
++	if (slice == NULL || slice->droppedAtFrame != 0)
++	{
++		if (slice != NULL && (slice->dropCount >= 2
++				|| frame - slice->droppedAtFrame < MERGE_REBAKE_FRAMES))
++			return false;	// dropped for good, or not yet time to earn a re-bake
++		std::unordered_map<RenderObjClass *, UnsignedInt>::iterator fit = m_failedAt.find( robj );
++		if (fit != m_failedAt.end() && frame - fit->second < MERGE_RETRY_FRAMES)
++			return false;
++		if (m_bakesThisFrame >= MERGE_MAX_BAKES_PER_FRAME)
++			return false;	// renders the ordinary way this frame, bakes on a later one
++		++m_bakesThisFrame;
++		if (slice != NULL)
++			m_byRobj.erase( it );
++		if (!bake( robj, frame ))
++		{
++			m_failedAt[ robj ] = frame;
++			return false;
++		}
++		slice = m_byRobj[ robj ];
++	}
++	else
++	{
++		// Identity, every frame: the same drawable behind the robj, standing where it stood.
++		if (drawable != slice->drawable)
++		{
++			dropSlice( slice, frame );
++			return false;
++		}
++		SphereClass bound = robj->Get_Bounding_Sphere();
++		W3DModelDraw::getPosedBoundingSphere( robj, bound );
++		const float dr = bound.Radius - slice->bound.Radius;
++		const Vector3 dc = bound.Center - slice->bound.Center;
++		if (dr > 0.01f || dr < -0.01f || dc.Length2() > 0.25f)
++		{
++			dropSlice( slice, frame );
++			return false;
++		}
++		// Shape, staggered: LOD level, sub-object count and every sub-object transform.
++		if (((frame + (UnsignedInt)((size_t)robj >> 4)) % MERGE_HASH_STAGGER) == 0)
++		{
++			HLodClass *hlod = (HLodClass *)robj;
++			RenderObjClass *lod = hlod->Get_Current_LOD();
++			BakeSink sink;
++			if (lod != NULL)
++				bakeWalk( lod, sink );
++			if (lod == NULL || !sink.ok || hlod->Get_LOD_Level() != slice->lodLevel
++					|| sink.subObjects != slice->subObjCount
++					|| sink.hash != slice->transformHash)
++			{
++				dropSlice( slice, frame );
++				return false;
++			}
++		}
++	}
++
++	Chunk *chunk = m_chunks[ slice->chunk ];
++	chunk->frameIndices.insert( chunk->frameIndices.end(),
++		chunk->indices.begin() + slice->indexStart,
++		chunk->indices.begin() + slice->indexStart + slice->indexCount );
++	++m_queued;
++	return true;
++}
++
++//-------------------------------------------------------------------------------------------------
++Int SunShadowStaticMergeClass::flush()
++{
++	if (m_queued == 0)
++		return 0;
++	// The merged geometry is already in world space; the pass's sun view and projection
++	// stand as they are.  The state set mirrors the bridge decks' draw in the same pass:
++	// identity world, a plain material, the solid shader, no textures — the spike proved
++	// the device picks its positions-only program for an XYZ stream under the capture.
++	static VertexMaterialClass mergeMaterial;
++	DX8Wrapper::Set_Transform( D3DTS_WORLD, Matrix3D( 1 ) );
++	DX8Wrapper::Set_Material( &mergeMaterial );
++	DX8Wrapper::Set_Shader( ShaderClass::_PresetOpaqueSolidShader );
++	DX8Wrapper::Set_Texture( 0, NULL );
++	DX8Wrapper::Set_Texture( 1, NULL );
++
++	for (size_t c = 0; c < m_chunks.size(); ++c)
++	{
++		Chunk *chunk = m_chunks[ c ];
++		if (chunk->frameIndices.empty())
++			continue;
++		if (chunk->vbDirty || chunk->vb == NULL)
++		{
++			REF_PTR_RELEASE( chunk->vb );
++			chunk->vb = NEW_REF( DX8VertexBufferClass,
++				(DX8_FVF_XYZ, (unsigned short)chunk->verts.size(), DX8VertexBufferClass::USAGE_DEFAULT) );
++			DX8VertexBufferClass::WriteLockClass lock( chunk->vb, 0 );
++			Vector3 *dst = (Vector3 *)lock.Get_Vertex_Array();
++			if (dst == NULL)
++				continue;	// a device that has gone away hands back nothing to fill
++			memcpy( dst, &chunk->verts[ 0 ], chunk->verts.size() * sizeof( Vector3 ) );
++			chunk->vbDirty = false;
++		}
++		if (chunk->scratch == NULL
++				|| chunk->scratch->Get_Index_Count() < (UnsignedInt)chunk->frameIndices.size())
++		{
++			REF_PTR_RELEASE( chunk->scratch );
++			chunk->scratch = NEW_REF( DX8IndexBufferClass,
++				((unsigned short)chunk->indices.size(), DX8IndexBufferClass::USAGE_DYNAMIC) );
++		}
++		{
++			DX8IndexBufferClass::WriteLockClass lock( chunk->scratch, D3DLOCK_DISCARD );
++			UnsignedShort *dst = lock.Get_Index_Array();
++			if (dst == NULL)
++				continue;
++			memcpy( dst, &chunk->frameIndices[ 0 ],
++				chunk->frameIndices.size() * sizeof( UnsignedShort ) );
++		}
++		DX8Wrapper::Set_Vertex_Buffer( chunk->vb );
++		DX8Wrapper::Set_Index_Buffer( chunk->scratch, 0 );
++		DX8Wrapper::Draw_Triangles( 0, (UnsignedInt)chunk->frameIndices.size() / 3,
++			0, (UnsignedInt)chunk->verts.size() );
++	}
++	return m_queued;
++}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
-index 1a7bd439..a2876472 100644
+index 1a7bd439..7f57e8a8 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
-@@ -76,6 +76,8 @@
+@@ -60,6 +60,7 @@
+ #include "W3DDevice/GameClient/W3DVolumetricShadow.h"
+ #include "W3DDevice/GameClient/W3DShadow.h"
+ #include "W3DDevice/GameClient/SunShadowCasterCull.h"
++#include "W3DDevice/GameClient/SunShadowStaticMerge.h"
+ #include "WW3D2/statistics.h"
+ #include "Common/PerfTimer.h"
+ #include "GameLogic/TerrainLogic.h"
+@@ -76,6 +77,8 @@
  #include "GameClient/View.h"
  #include "Platform/RenderTypes.h"
  #include "Platform/SunShadow.h"
@@ -13787,7 +14333,7 @@ index 1a7bd439..a2876472 100644
  #include "Lib/Clock.h"		// Clock_Ticks: QueryPerformanceCounter on Windows, a monotonic clock elsewhere
  #include "GameClient/ParticleSys.h"
  #include "W3DDevice/GameClient/W3DParticleSys.h"
-@@ -4334,7 +4336,10 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4334,7 +4337,10 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  	// it may keep an otherwise empty depth capture alive without enabling geometry.
  #if defined(__linux__)
  	const Bool geometryShadows = TheGlobalData->m_useShadowVolumes || TheGlobalData->m_useShadowDecals;
@@ -13799,7 +14345,7 @@ index 1a7bd439..a2876472 100644
  #else
  	const Bool geometryShadows = TRUE;
  	const Bool captureShadows = m_shadowList != NULL;
-@@ -4350,7 +4355,22 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4350,7 +4356,22 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  	/* The ShadowQuality option halves or doubles the usual map: 1024, 2048 or 4096 a side.  The filter
  		 below is held in ground units against the 2048 map, so a level changes how sharp an edge is
  		 and not how wide its penumbra is. */
@@ -13823,6 +14369,63 @@ index 1a7bd439..a2876472 100644
  	UnsignedInt texels = chosenTexels;
  	Bool begun = FALSE;
  	if (TheGlobalData->m_shadowMap && captureShadows && TheTacticalView != NULL)
+@@ -4524,6 +4545,19 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+ #else
+ 	W3DVolumetricShadow *firstCaster = m_shadowList;
+ #endif
++	/* D1's frame: the merge cache counts in pass frames, and a new terrain means a new map
++		 owns the casters — every baked slice belongs to the old one's models. */
++	static UnsignedInt mergeFrame = 0;
++	++mergeFrame;
++	{
++		static const void *mergeTerrain = NULL;
++		if (mergeTerrain != (const void *)TheTerrainRenderObject)
++		{
++			mergeTerrain = (const void *)TheTerrainRenderObject;
++			SunShadowStaticMergeClass::instance().reset();
++		}
++		SunShadowStaticMergeClass::instance().beginFrame();
++	}
+ 	beginSmokeMap( transform, halfWidth, farClip );
+ 	/* A tick running beside the render (-logicthread 1 and 2) can reach a live model through
+ 		 getDrawModulesFlushed and set its state or read its bones, so it waits here from the casters'
+@@ -4581,9 +4615,36 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+ 			sunInfo.drawEffectParameters[3] = caster->getStealthSolid();
+ 		}
+ 
++		/* D1: a static caster the merge cache holds goes into the frame's merged draw
++			 instead of its own traversal.  A cloaked caster (above) always renders itself:
++			 its shadow is a share that breathes with its fade, and a baked slice cannot
++			 breathe. */
++		if (sunInfo.drawEffect == DRAW_EFFECT_NONE
++				&& SunShadowStaticMergeClass::instance().tryMerge( robj, mergeFrame ))
++		{
++			++castersCounted;
++			continue;
++		}
++
+ 		robj->Render( sunInfo );
+ 		++castersCounted;
+ 	}
++	// D1's merged draw: every queued static caster, one indexed draw a chunk, under the
++	// pass's own states — issued before the trees and bridges add theirs.
++	const Int mergedCasters = SunShadowStaticMergeClass::instance().flush();
++	{
++		static UnsignedInt nextCensusFrame = 0;
++		static Bool censusReported = FALSE;
++		const UnsignedInt logicFrame = TheGameLogic ? TheGameLogic->getFrame() : mergeFrame;
++		if (mergedCasters > 0 && (!censusReported || logicFrame >= nextCensusFrame))
++		{
++			censusReported = TRUE;
++			nextCensusFrame = logicFrame + 900;
++			DEBUG_LOG(( "[shadow] frame %u, %d casters, %d drawn, %d merged, %d baked\n",
++				logicFrame, (Int)s_casters.size(), castersCounted, mergedCasters,
++				SunShadowStaticMergeClass::instance().bakedCount() ));
++		}
++	}
+ 	// Trees have no volume-shadow entry: batched foliage and object palms used
+ 	// separate flattened silhouettes. Capture their actual geometry in the sun map.
+ 	sunInfo.drawEffect = DRAW_EFFECT_NONE;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 index 827031df..dcda52b3 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
@@ -16253,6 +16856,95 @@ index e220d026..b2cae7af 100644
  #include <SDL3/SDL.h>		// the folder dialog and the message box, before the engine exists (P1 step 4)
  #include <atomic>
  #include <mutex>
+diff --git a/GeneralsMD/Code/Tests/test_posix_gpu_draw.cpp b/GeneralsMD/Code/Tests/test_posix_gpu_draw.cpp
+index 1f9dcd1c..f8b2ce31 100644
+--- a/GeneralsMD/Code/Tests/test_posix_gpu_draw.cpp
++++ b/GeneralsMD/Code/Tests/test_posix_gpu_draw.cpp
+@@ -622,6 +622,76 @@ static void check_sun_capture(PosixDevice9 *device)
+     printf("sun capture: alpha/rotor and additive rules, scene color/depth/state, empty/resize/refusal checked\n");
+ }
+ 
++// Round B step 0 (D1 spike): the merged static-caster draw's exact shape — a
++// positions-only stream (FVF XYZ, no diffuse, no texture) in device buffers,
++// drawn indexed under identity transforms inside a sun capture.  Two quads at
++// different depths must both land in the map, and a second capture drawing only
++// the second quad's index range (the compaction subset) must hold it alone.
++// If either fails, D1's merged buffer cannot be drawn this way and the round
++// falls back to a lean per-mesh depth draw (roundB-d1-design-2026-11-22.md).
++static void check_sun_merged_xyz(PosixDevice9 *device)
++{
++    begin(device, BLUE);
++    RenderUInt32 savedColorWrite = 0xF;
++    device->GetRenderState(D3DRS_COLORWRITEENABLE, &savedColorWrite);
++    device->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
++    device->SetRenderState(D3DRS_ZWRITEENABLE, 1);
++    device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
++    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
++    device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
++    device->SetRenderState(D3DRS_ALPHATESTENABLE, 0);
++    device->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
++    D3DMATRIX identity = {}; identity._11=identity._22=identity._33=identity._44=1;
++    device->SetTransform(D3DTS_WORLD,&identity);
++    device->SetTransform(D3DTS_VIEW,&identity);
++    device->SetTransform(D3DTS_PROJECTION,&identity);
++    device->SetFVF(D3DFVF_XYZ);
++    struct P { float x,y,z; };
++    const P verts[8] = {
++        {-1,1,.25f},{0,1,.25f},{-1,-1,.25f},{0,-1,.25f},
++        {0,1,.60f},{1,1,.60f},{0,-1,.60f},{1,-1,.60f} };
++    const uint16_t idx[12] = {0,1,2, 1,3,2, 4,5,6, 5,7,6};
++    IDirect3DVertexBuffer9 *vb = NULL;
++    CHECK(device->CreateVertexBuffer(sizeof(verts), D3DUSAGE_WRITEONLY, D3DFVF_XYZ, D3DPOOL_MANAGED, &vb, NULL) == D3D_OK);
++    void *data = NULL;
++    CHECK(vb->Lock(0, 0, &data, 0) == D3D_OK);
++    memcpy(data, verts, sizeof(verts));
++    vb->Unlock();
++    IDirect3DIndexBuffer9 *ib = NULL;
++    CHECK(device->CreateIndexBuffer(sizeof(idx), 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib, NULL) == D3D_OK);
++    CHECK(ib->Lock(0, 0, &data, 0) == D3D_OK);
++    memcpy(data, idx, sizeof(idx));
++    ib->Unlock();
++    device->SetStreamSource(0, vb, 0, sizeof(P));
++    device->SetIndices(ib);
++    const auto count_depth = [](const std::vector<float> &depth, float want) {
++        unsigned n = 0;
++        for (float d : depth) if (d > want - .01f && d < want + .01f) ++n;
++        return n;
++    };
++    std::vector<float> depth;
++    CHECK(device->Begin_Sun_Shadow(32));
++    CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 8, 0, 4) == D3D_OK);
++    CHECK(device->End_Sun_Shadow());
++    CHECK(device->Read_Sun_Shadow(depth));
++    CHECK(depth.size() == 32*32);
++    CHECK(count_depth(depth, .25f) > 400);
++    CHECK(count_depth(depth, .60f) > 400);
++    // Compaction subset: only the second quad's range (indices 6..11).
++    CHECK(device->Begin_Sun_Shadow(32));
++    CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 8, 6, 2) == D3D_OK);
++    CHECK(device->End_Sun_Shadow());
++    CHECK(device->Read_Sun_Shadow(depth));
++    CHECK(count_depth(depth, .25f) == 0);
++    CHECK(count_depth(depth, .60f) > 400);
++    device->SetStreamSource(0, NULL, 0, 0);
++    device->SetIndices(NULL);
++    vb->Release();
++    ib->Release();
++    device->SetRenderState(D3DRS_COLORWRITEENABLE, savedColorWrite);
++    printf("sun merged xyz: positions-only indexed draw and range subset checked\n");
++}
++
+ // An independent world-space fixture: a left-half blocker at z=.25, white ground
+ // at z=.75, and a translated/scaled scene camera with a nonzero viewport origin.
+ static void check_sun_receivers(PosixDevice9 *device)
+@@ -1412,6 +1482,7 @@ int main()
+ 	check_render_targets(device);
+ #if defined(__linux__)
+ 	check_sun_capture(device);
++	check_sun_merged_xyz(device);
+ 	check_sun_receivers(device);
+ 	check_sun_smoke(device);
+ 	check_sun_trees(device);
 diff --git a/GeneralsMD/Code/Tools/stage-overlay.sh b/GeneralsMD/Code/Tools/stage-overlay.sh
 index 9b7b571c..6ed09f24 100755
 --- a/GeneralsMD/Code/Tools/stage-overlay.sh
