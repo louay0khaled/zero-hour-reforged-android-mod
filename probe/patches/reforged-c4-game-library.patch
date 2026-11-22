@@ -1573,7 +1573,7 @@ index 3662d26c..1e816bbd 100644
  	if (TheWritableGlobalData && num > 1)
  	{
 diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
-index 33b72fae..7b897fd8 100644
+index 33b72fae..d994b149 100644
 --- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
 @@ -35,6 +35,7 @@
@@ -1727,7 +1727,68 @@ index 33b72fae..7b897fd8 100644
  			noteLogicTickDue( m_maxFPS, fastMode, networkPaced );
  			// a frame held by a scripted freeze keeps showing its last picture, rather than going back
  			// half a frame every other pass; smooth motion shows it whole too, since the update may have
-@@ -3540,6 +3611,21 @@ void GameEngine::execute( void )
+@@ -3526,6 +3597,60 @@ static void waitForRenderCap( Int logicFps )
+ /** -----------------------------------------------------------------------------------------------
+  * The "main loop" of the game engine. It will not return until the game exits.
+  */
++#if defined(__ANDROID__)
++#include <dlfcn.h>
++#include <unistd.h>
++#include <sys/syscall.h>
++/** [bundle 1.30.13] ADPF: hand the system a performance-hint session for the main loop
++		thread and report every pass's measured work, so Android's governor holds clocks
++		instead of discovering the load late.  Everything is dlopen'd (the symbols exist
++		only on API 31+; this build still loads on older systems) and any failure lands
++		in the log once and the feature stays off.  Kill switch: ZH_ADPF=0. */
++static void BundleAdpf_ReportFrame( Real frameMS )
++{
++	static Int state = -1;	// -1 undecided, 0 off, 1 reporting
++	static void *session = NULL;
++	static void (*reportFn)( void *, int64_t ) = NULL;
++	if (state == 0)
++		return;
++	if (state < 0)
++	{
++		state = 0;
++		const char *env = getenv( "ZH_ADPF" );
++		if (env != NULL && env[ 0 ] == '0')
++		{
++			DEBUG_LOG(( "[bundle] adpf off (ZH_ADPF=0)\n" ));
++			return;
++		}
++		void *lib = dlopen( "libandroid.so", RTLD_NOW | RTLD_LOCAL );
++		typedef void *(*GetMgrFn)();
++		typedef void *(*CreateFn)( void *, const pid_t *, size_t, int64_t );
++		GetMgrFn getMgr = lib ? (GetMgrFn)dlsym( lib, "APerformanceHint_getManager" ) : NULL;
++		CreateFn create = lib ? (CreateFn)dlsym( lib, "APerformanceHint_createSession" ) : NULL;
++		reportFn = lib ? (void (*)( void *, int64_t ))dlsym( lib, "APerformanceHint_reportActualWorkDuration" ) : NULL;
++		if (getMgr == NULL || create == NULL || reportFn == NULL)
++		{
++			DEBUG_LOG(( "[bundle] adpf unavailable (no API 31 symbols)\n" ));
++			return;
++		}
++		void *mgr = getMgr();
++		const pid_t tid = (pid_t)syscall( SYS_gettid );
++		session = mgr ? create( mgr, &tid, 1, 16666667 ) : NULL;
++		if (session == NULL)
++		{
++			DEBUG_LOG(( "[bundle] adpf unavailable (session refused)\n" ));
++			return;
++		}
++		state = 1;
++		DEBUG_LOG(( "[bundle] adpf on: main-thread session, target 16.6ms\n" ));
++	}
++	if (session != NULL && reportFn != NULL && frameMS > 0.0f)
++		reportFn( session, (int64_t)(frameMS * 1000000.0f) );
++}
++#else
++static void BundleAdpf_ReportFrame( Real ) {}
++#endif
++
+ void GameEngine::execute( void )
+ {
+ 	UnsignedInt prevLoopTime = Clock_Milliseconds();
+@@ -3540,6 +3665,21 @@ void GameEngine::execute( void )
  
  		GameDataGoneCheck();		// the game's drive went away under another thread's read: stop here (Debug.h)
  
@@ -1749,6 +1810,14 @@ index 33b72fae..7b897fd8 100644
  		//if (TheGlobalData->m_vTune)
  		{
  #ifdef PERF_TIMERS
+@@ -3638,6 +3778,7 @@ void GameEngine::execute( void )
+ 				tFrameEnd = Clock_Ticks();
+ 				// from the last picture an earlier part of the pass presented, if it presented any
+ 				thisFrameMS = engineElapsedMS( thePassStart, tFrameEnd );
++				BundleAdpf_ReportFrame( thisFrameMS );
+ 				GameEngine_noteFrameTime( thisFrameMS,
+ 																	TheGameLogic ? TheGameLogic->getFrame() : 0 );
+ 			}	// perf
 diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
 index a0ed549d..f710b99f 100644
 --- a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
@@ -5810,10 +5879,10 @@ index 00000000..6fed18fd
 +}  // namespace TouchInput
 diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h
 new file mode 100644
-index 00000000..8d39a1e2
+index 00000000..f064d260
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/SunShadowStaticMerge.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,85 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm) — Zero Hour Reforged Android port
 +**
@@ -5859,6 +5928,29 @@ index 00000000..8d39a1e2
 +	Int queuedCount() const { return m_queued; }
 +	Int bakedCount() const;
 +
++	/** Why casters do not merge, counted since boot (1.30.13 diagnostics: the first device
++		run merged nothing and said nothing — these counters are the fix for the silence).
++		Every tryMerge rejection lands in exactly one bucket. */
++	struct Diag
++	{
++		Int attempts;	///< tryMerge calls that reached the allowlist
++		Int rjClass;	///< part of a container, or not an HLod
++		Int rjKind;		///< no drawable behind it, or neither STRUCTURE nor IMMOBILE
++		Int rjWait;		///< inside a retry / re-bake wait, or dropped for good
++		Int rjBudget;	///< the frame's bake budget was already spent
++		Int rjAnim;		///< an animation was in progress at bake time
++		Int rjNoLod;	///< no current LOD at bake time
++		Int rjSkin;		///< a sub-mesh is skinned
++		Int rjSort;		///< a sub-mesh carries the SORT flag
++		Int rjAlpha;	///< a sub-mesh shader alpha-tests
++		Int rjBlend;	///< a sub-mesh shader blends
++		Int rjGeom;		///< missing or empty vertex / polygon arrays
++		Int rjTooBig;	///< the caster alone exceeds one chunk
++		Int bakesOk;	///< bakes that produced a slice
++		Int drops;		///< slices dropped later by an identity / bounds / hash check
++	};
++	const Diag &diag() const { return m_diag; }
++
 +private:
 +	struct Slice;
 +	struct Chunk;
@@ -5872,6 +5964,7 @@ index 00000000..8d39a1e2
 +	std::unordered_map<RenderObjClass *, UnsignedInt> m_failedAt;	///< last failed bake frame per caster
 +	Int m_queued;
 +	Int m_bakesThisFrame;
++	Diag m_diag;
 +};
 +
 +#endif // __SUN_SHADOW_STATIC_MERGE_H
@@ -11258,7 +11351,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..91ba622f 100644
+index fcca0bb1..f5bbb2d0 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -11269,7 +11362,7 @@ index fcca0bb1..91ba622f 100644
  #include "W3DDevice/GameClient/W3DGameClient.h"
  #include "PosixDevice/Common/PosixFileResolutionDump.h"
  #include "MilesAudioDevice/MilesAudioManager.h"
-@@ -217,6 +218,17 @@ void SdlGameEngine::createWindow( void )
+@@ -217,6 +218,35 @@ void SdlGameEngine::createWindow( void )
  		width = bounds.w;
  		height = bounds.h;
  	}
@@ -11283,11 +11376,47 @@ index fcca0bb1..91ba622f 100644
 +		width = bounds.w;
 +		height = bounds.h;
 +	}
++	// [bundle 1.30.13] render scale (round D, fixed steps): the launcher's
++	// GXRenderScale choice, bridged as GX_RENDER_SCALE.  The window is born at
++	// the scaled size and the compositor upscales it; every layout in the game
++	// is design-space based, so it is the same picture with fewer pixels.
++	// 100 (or anything unrecognised) is the untouched path.
++	{
++		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
++		if (scaleEnv != NULL)
++		{
++			const int pct = atoi( scaleEnv );
++			if (pct == 85 || pct == 75)
++			{
++				width = (width * pct / 100) & ~1;
++				height = (height * pct / 100) & ~1;
++				DEBUG_LOG(( "[bundle] render scale %d: window %dx%d\n", pct, width, height ));
++			}
++		}
++	}
 +#endif
  
  	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", width, height, flags );
  	if (m_window == NULL)
-@@ -368,6 +380,9 @@ void SdlGameEngine::serviceWindowsOS( void )
+@@ -240,6 +270,17 @@ void SdlGameEngine::createWindow( void )
+ 	DEBUG_LOG(( "SdlGameEngine: window %dx%d, %s%s%s\n", width, height,
+ 		m_request.windowed ? "windowed" : "fullscreen", m_request.borderless ? ", borderless" : "",
+ 		m_request.hidden ? ", hidden" : "" ));
++	{
++		// [bundle 1.30.13] one line the owner can read in every log: what this build
++		// carries and what is switched on, resolved from the same switches the code reads.
++		const char *d1Env = getenv( "ZH_D1_MERGE" );
++		const char *adpfEnv = getenv( "ZH_ADPF" );
++		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
++		DEBUG_LOG(( "[bundle] 1.30.13 features: d1-merge %s, adpf %s, render-scale %s, astc runtime-probe (SdlResourceMirrors line)\n",
++			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
++			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
++			scaleEnv ? scaleEnv : "100" ));
++	}
+ 
+ 	s_titledWindow = m_window;
+ 	TheApplicationWindowTitleHook = setTitleOfWindow;
+@@ -368,6 +409,9 @@ void SdlGameEngine::serviceWindowsOS( void )
  				break;
  		}
  	}
@@ -13857,10 +13986,10 @@ index 855ac561..80a354c6 100644
  		textPos.x = origin.x + tData->leftMargin;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
 new file mode 100644
-index 00000000..94c08674
+index 00000000..5b4017b6
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,505 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm) — Zero Hour Reforged Android port
 +**
@@ -14010,7 +14139,9 @@ index 00000000..94c08674
 +	Bool extract;
 +	Bool ok;
 +
-+	BakeSink() : subObjects( 0 ), hash( 2166136261u ), extract( false ), ok( true ) {}
++	Int fail;	///< first rejection cause in extract mode: 1 skin, 2 sort, 3 alpha, 4 blend, 5 geometry
++
++	BakeSink() : subObjects( 0 ), hash( 2166136261u ), extract( false ), ok( true ), fail( 0 ) {}
 +};
 +
 +static void hashFloat( BakeSink &sink, float value )
@@ -14031,30 +14162,30 @@ index 00000000..94c08674
 +		caster: no skin (it deforms), no sort flag (it blends), no alpha test (its shadow is
 +		cut by its texture — a baked positions-only fence would cast a solid wall's shadow)
 +		and no blending.  The tests are MeshClass's own (mesh.cpp's translucency analysis). */
-+static Bool meshCastsSolidShadow( MeshModelClass *model )
++static Int meshCastsSolidShadow( MeshModelClass *model )
 +{
 +	if (model->Get_Flag( MeshModelClass::SORT ))
-+		return false;
++		return 2;
 +	if (model->Has_Shader_Array( 0 ))
 +	{
 +		for (Int i = 0; i < model->Get_Polygon_Count(); ++i)
 +		{
 +			const ShaderClass shader = model->Get_Shader( i, 0 );
 +			if (shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE)
-+				return false;
++				return 3;
 +			if (shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO
 +					|| shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE)
-+				return false;
++				return 4;
 +		}
-+		return true;
++		return 0;
 +	}
 +	const ShaderClass shader = model->Get_Single_Shader( 0 );
 +	if (shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE)
-+		return false;
++		return 3;
 +	if (shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO
 +			|| shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE)
-+		return false;
-+	return true;
++		return 4;
++	return 0;
 +}
 +
 +static void bakeWalk( RenderObjClass *node, BakeSink &sink )
@@ -14069,10 +14200,17 @@ index 00000000..94c08674
 +		{
 +			MeshClass *mesh = (MeshClass *)node;
 +			MeshModelClass *model = mesh->Peek_Model();
-+			if (model == NULL || model->Get_Flag( MeshGeometryClass::SKIN )
-+					|| !meshCastsSolidShadow( model ))
++			if (model == NULL || model->Get_Flag( MeshGeometryClass::SKIN ))
 +			{
 +				sink.ok = false;
++				sink.fail = (model == NULL) ? 5 : 1;
++				return;
++			}
++			const Int castCode = meshCastsSolidShadow( model );
++			if (castCode != 0)
++			{
++				sink.ok = false;
++				sink.fail = castCode;
 +				return;
 +			}
 +			const Vector3 *verts = model->Get_Vertex_Array();
@@ -14082,6 +14220,7 @@ index 00000000..94c08674
 +			if (verts == NULL || polys == NULL || vcount <= 0 || pcount <= 0)
 +			{
 +				sink.ok = false;
++				sink.fail = 5;
 +				return;
 +			}
 +			const Matrix3D &tm = node->Get_Transform();
@@ -14105,6 +14244,7 @@ index 00000000..94c08674
 +{
 +	slice->droppedAtFrame = frame;
 +	++slice->dropCount;
++	++m_diag.drops;
 +}
 +
 +//-------------------------------------------------------------------------------------------------
@@ -14119,17 +14259,43 @@ index 00000000..94c08674
 +		int frames, mode;
 +		if (hlod->Peek_Animation_And_Info( animFrame, frames, mode, multiplier ) != NULL
 +				&& mode != RenderObjClass::ANIM_MODE_MANUAL)
++		{
++			++m_diag.rjAnim;
 +			return false;
++		}
 +	}
 +	RenderObjClass *lod = hlod->Get_Current_LOD();
 +	if (lod == NULL)
++	{
++		++m_diag.rjNoLod;
 +		return false;
++	}
 +
 +	BakeSink sink;
 +	sink.extract = true;
 +	bakeWalk( lod, sink );
-+	if (!sink.ok || sink.indices.empty() || sink.verts.size() > MERGE_CHUNK_MAX_VERTS)
++	if (!sink.ok)
++	{
++		switch (sink.fail)
++		{
++			case 1: ++m_diag.rjSkin; break;
++			case 2: ++m_diag.rjSort; break;
++			case 3: ++m_diag.rjAlpha; break;
++			case 4: ++m_diag.rjBlend; break;
++			default: ++m_diag.rjGeom; break;
++		}
 +		return false;
++	}
++	if (sink.indices.empty())
++	{
++		++m_diag.rjGeom;
++		return false;
++	}
++	if (sink.verts.size() > MERGE_CHUNK_MAX_VERTS)
++	{
++		++m_diag.rjTooBig;
++		return false;
++	}
 +
 +	// The chunk this caster's geometry joins: the last one with room, else a fresh one.
 +	Chunk *chunk = NULL;
@@ -14173,6 +14339,7 @@ index 00000000..94c08674
 +
 +	m_slices.push_back( slice );
 +	m_byRobj[ robj ] = slice;
++	++m_diag.bakesOk;
 +	return true;
 +}
 +
@@ -14181,16 +14348,23 @@ index 00000000..94c08674
 +{
 +	if (!enabled() || robj == NULL)
 +		return false;
++	++m_diag.attempts;
 +	// The allowlist, all of it cheap: a part of another model is posed by its container and
 +	// is never merged; only an HLod walks; only a structure or an immobile thing behind it
 +	// bakes — vehicles, infantry and aircraft are excluded by those two kindofs.
 +	if (robj->Get_Container() != NULL || robj->Class_ID() != RenderObjClass::CLASSID_HLOD)
++	{
++		++m_diag.rjClass;
 +		return false;
++	}
 +	const DrawableInfo *info = (const DrawableInfo *)robj->Get_User_Data();
 +	const Drawable *drawable = info ? info->m_drawable : NULL;
 +	if (drawable == NULL
 +			|| (!drawable->isKindOf( KINDOF_STRUCTURE ) && !drawable->isKindOf( KINDOF_IMMOBILE )))
++	{
++		++m_diag.rjKind;
 +		return false;
++	}
 +
 +	std::unordered_map<RenderObjClass *, Slice *>::iterator it = m_byRobj.find( robj );
 +	Slice *slice = (it == m_byRobj.end()) ? NULL : it->second;
@@ -14198,12 +14372,21 @@ index 00000000..94c08674
 +	{
 +		if (slice != NULL && (slice->dropCount >= 2
 +				|| frame - slice->droppedAtFrame < MERGE_REBAKE_FRAMES))
++		{
++			++m_diag.rjWait;
 +			return false;	// dropped for good, or not yet time to earn a re-bake
++		}
 +		std::unordered_map<RenderObjClass *, UnsignedInt>::iterator fit = m_failedAt.find( robj );
 +		if (fit != m_failedAt.end() && frame - fit->second < MERGE_RETRY_FRAMES)
++		{
++			++m_diag.rjWait;
 +			return false;
++		}
 +		if (m_bakesThisFrame >= MERGE_MAX_BAKES_PER_FRAME)
++		{
++			++m_diag.rjBudget;
 +			return false;	// renders the ordinary way this frame, bakes on a later one
++		}
 +		++m_bakesThisFrame;
 +		if (slice != NULL)
 +			m_byRobj.erase( it );
@@ -14313,7 +14496,7 @@ index 00000000..94c08674
 +	return m_queued;
 +}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
-index 1a7bd439..7f57e8a8 100644
+index 1a7bd439..3f810530 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 @@ -60,6 +60,7 @@
@@ -14389,7 +14572,7 @@ index 1a7bd439..7f57e8a8 100644
  	beginSmokeMap( transform, halfWidth, farClip );
  	/* A tick running beside the render (-logicthread 1 and 2) can reach a live model through
  		 getDrawModulesFlushed and set its state or read its bones, so it waits here from the casters'
-@@ -4581,9 +4615,36 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4581,9 +4615,42 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  			sunInfo.drawEffectParameters[3] = caster->getStealthSolid();
  		}
  
@@ -14414,13 +14597,19 @@ index 1a7bd439..7f57e8a8 100644
 +		static UnsignedInt nextCensusFrame = 0;
 +		static Bool censusReported = FALSE;
 +		const UnsignedInt logicFrame = TheGameLogic ? TheGameLogic->getFrame() : mergeFrame;
-+		if (mergedCasters > 0 && (!censusReported || logicFrame >= nextCensusFrame))
++		if ((mergedCasters > 0 && (!censusReported || logicFrame >= nextCensusFrame))
++				|| logicFrame >= nextCensusFrame)
 +		{
 +			censusReported = TRUE;
 +			nextCensusFrame = logicFrame + 900;
 +			DEBUG_LOG(( "[shadow] frame %u, %d casters, %d drawn, %d merged, %d baked\n",
 +				logicFrame, (Int)s_casters.size(), castersCounted, mergedCasters,
 +				SunShadowStaticMergeClass::instance().bakedCount() ));
++			const SunShadowStaticMergeClass::Diag &dg = SunShadowStaticMergeClass::instance().diag();
++			DEBUG_LOG(( "[shadow-diag] attempts %d | class %d kind %d wait %d budget %d | anim %d nolod %d skin %d sort %d alpha %d blend %d geom %d toobig %d | bakes %d drops %d\n",
++				dg.attempts, dg.rjClass, dg.rjKind, dg.rjWait, dg.rjBudget,
++				dg.rjAnim, dg.rjNoLod, dg.rjSkin, dg.rjSort, dg.rjAlpha, dg.rjBlend,
++				dg.rjGeom, dg.rjTooBig, dg.bakesOk, dg.drops ));
 +		}
 +	}
  	// Trees have no volume-shadow entry: batched foliage and object palms used

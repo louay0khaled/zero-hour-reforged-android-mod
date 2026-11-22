@@ -283,6 +283,16 @@ public class RfxGameActivity extends SDLActivity {
                             }
                         } catch (Exception ignored3) {}
                     }
+                    if (parts.length == 2
+                            && parts[0].trim().equalsIgnoreCase("GXRenderScale")) {
+                        try {
+                            int pct = Integer.parseInt(parts[1].trim());
+                            if (pct == 85 || pct == 75) {
+                                Os.setenv("GX_RENDER_SCALE",
+                                    String.valueOf(pct), true);
+                            }
+                        } catch (Exception ignored4) {}
+                    }
                 }
             } finally {
                 r.close();
@@ -1690,6 +1700,59 @@ edit(SETUP, [
     }
 
     private void updateInterfaceScaleLabel(int percent) {"""),
+    # 10o) v1.30.13: the render scale, a segmented choice under the
+    # bar cap (mirrors 10n exactly): GXRenderScale in Options.ini,
+    # bridged as GX_RENDER_SCALE; the engine scales its window with it.
+    ('''        UiKit.helpText(content, getString(R.string.setup_interface_scale_help));
+        UiKit.helpText(content, getString(R.string.setup_interface_scale_note));
+    }
+
+    private static final String[] BAR_CAP_VALUES = { "0.52", "0.65", "1.0" };''',
+     '''        // v1.30.13: the render scale, the owner's smoothness setting
+        // beside the bar cap: the game renders at this share of the panel
+        // and the phone upscales it. Saved as GXRenderScale in
+        // Options.ini and bridged to the engine as GX_RENDER_SCALE.
+        // 100 is the panel itself -- the untouched picture.
+        UiKit.helpText(content, getString(R.string.setup_render_scale_label));
+        CharSequence[] renderScaleLabels = new CharSequence[] {
+            getString(R.string.setup_render_scale_full),
+            getString(R.string.setup_render_scale_85),
+            getString(R.string.setup_render_scale_75)
+        };
+        UiKit.segmented(content, renderScaleLabels, readRenderScaleIndex(), index ->
+            writeRenderScale(RENDER_SCALE_VALUES[index]));
+
+        UiKit.helpText(content, getString(R.string.setup_interface_scale_help));
+        UiKit.helpText(content, getString(R.string.setup_interface_scale_note));
+    }
+
+    private static final String[] BAR_CAP_VALUES = { "0.52", "0.65", "1.0" };
+
+    private static final String[] RENDER_SCALE_VALUES = { "100", "85", "75" };
+
+    private int readRenderScaleIndex() {
+        String val = readKeyValueFile(optionsIniFile()).get("GXRenderScale");
+        if (val != null) {
+            for (int i = 0; i < RENDER_SCALE_VALUES.length; i++) {
+                if (RENDER_SCALE_VALUES[i].equals(val.trim())) {
+                    return i;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private void writeRenderScale(String value) {
+        File file = optionsIniFile();
+        java.util.LinkedHashMap<String, String> prefs;
+        if (!file.isFile()) {
+            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(defaultOptionsIniFile()));
+        } else {
+            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
+        }
+        prefs.put("GXRenderScale", value);
+        writeKeyValueFile(file, prefs);
+    }'''),
     # 10j) the migrations run once, from onCreate
     ('''        moveOffVulkanOnce();
     }''',
@@ -2004,6 +2067,10 @@ PRODUCT_STRINGS_EN = [
     ('setup_bar_cap_half', 'Half screen'),
     ('setup_bar_cap_two_thirds', 'Two thirds'),
     ('setup_bar_cap_max', 'Maximum'),
+    ('setup_render_scale_label', 'Render scale (smoothness)'),
+    ('setup_render_scale_full', 'Full 100%'),
+    ('setup_render_scale_85', '85%'),
+    ('setup_render_scale_75', '75%'),
     ('setup_interface_scale_note', 'Menus and the control bar grow up to their own limits (about 1.25x-1.6x); the match lobby keeps its authored size.'),
 ]
 PRODUCT_STRINGS_AR = [
@@ -2029,6 +2096,10 @@ PRODUCT_STRINGS_AR = [
     ('setup_bar_cap_half', 'نصف الشاشة'),
     ('setup_bar_cap_two_thirds', 'ثلثا الشاشة'),
     ('setup_bar_cap_max', 'أقصى حدّ'),
+    ('setup_render_scale_label', 'دقة العرض (للسلاسة)'),
+    ('setup_render_scale_full', 'كاملة 100٪'),
+    ('setup_render_scale_85', '85٪'),
+    ('setup_render_scale_75', '75٪'),
     ('setup_interface_scale_note', 'القوائم وشريط التحكم يكبران حتى حدودهما الخاصة (نحو 1.25-1.6 ضعف)؛ قاعة المباراة تبقى بحجمها الأصلي'),
 ]
 count = 0
