@@ -1647,7 +1647,7 @@ edit(SETUP, [
      """        // v1.30.9: the bar-height cap, the owner's setting beside
         // the slider: how much of the screen's height the grown
         // control bar may take. Saved as GXBarCap in Options.ini and
-        // bridged to the engine as GX_BAR_CAP (UserUiScale.h). Until
+        // bridged to the engine as GX_BAR_CAP (GXUiScale). Until
         // the player picks one, the engine's own default stands.
         UiKit.helpText(content, getString(R.string.setup_bar_cap_label));
         CharSequence[] barCapLabels = new CharSequence[] {
@@ -1659,6 +1659,7 @@ edit(SETUP, [
             writeBarCap(BAR_CAP_VALUES[index]));
 
         UiKit.helpText(content, getString(R.string.setup_interface_scale_help));
+        UiKit.helpText(content, getString(R.string.setup_interface_scale_note));
     }
 
     private static final String[] BAR_CAP_VALUES = { "0.52", "0.65", "1.0" };
@@ -2003,6 +2004,7 @@ PRODUCT_STRINGS_EN = [
     ('setup_bar_cap_half', 'Half screen'),
     ('setup_bar_cap_two_thirds', 'Two thirds'),
     ('setup_bar_cap_max', 'Maximum'),
+    ('setup_interface_scale_note', 'Menus and the control bar grow up to their own limits (about 1.25x-1.6x); the match lobby keeps its authored size.'),
 ]
 PRODUCT_STRINGS_AR = [
     ('setup_card_gfx_preset', 'الرسومات'),
@@ -2027,6 +2029,7 @@ PRODUCT_STRINGS_AR = [
     ('setup_bar_cap_half', 'نصف الشاشة'),
     ('setup_bar_cap_two_thirds', 'ثلثا الشاشة'),
     ('setup_bar_cap_max', 'أقصى حدّ'),
+    ('setup_interface_scale_note', 'القوائم وشريط التحكم يكبران حتى حدودهما الخاصة (نحو 1.25-1.6 ضعف)؛ قاعة المباراة تبقى بحجمها الأصلي'),
 ]
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
