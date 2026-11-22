@@ -1906,15 +1906,27 @@ edit(SETUP, [
         } else {
             prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
         }
+        String previous = prefs.get("StaticGameLOD");
         prefs.put("StaticGameLOD", level);
         // v1.30 (committee Q5): High and Ultra MEAN the Reforged
         // look, and the engine's ClassicGraphics default (on)
         // forces the post chain off and the lighting classic no
         // matter what the LOD says -- so a High/Ultra tap clears
-        // it in the same write pass. Medium/Low never touch the
-        // key, and "yes" is never written by any path.
+        // it in the same write pass.
         if ("High".equals(level) || "Ultra".equals(level)) {
             prefs.put("ClassicGraphics", "no");
+        } else if (previous != null
+                && ("High".equalsIgnoreCase(previous.trim())
+                    || "Ultra".equalsIgnoreCase(previous.trim()))) {
+            // v1.30.13: leaving a High/Ultra pick restores the
+            // classic look that pick replaced. Before this,
+            // ClassicGraphics=no was a one-way trap: Medium/Low
+            // never touched the key, so the modern path it arms
+            // stayed armed -- and on strong-GPU phones it crashed
+            // the game at boot until the app's data was wiped.
+            // A Custom state (fine-tuned in-game) is not High or
+            // Ultra, so in-game tuning is still never touched.
+            prefs.put("ClassicGraphics", "yes");
         }
         writeKeyValueFile(file, prefs);
     }

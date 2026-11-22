@@ -6545,7 +6545,7 @@ index 01deca55..18c3ac7d 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index 9a804e2f..59ee294c 100644
+index 9a804e2f..402b8934 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 @@ -20,6 +20,10 @@
@@ -7814,7 +7814,18 @@ index 9a804e2f..59ee294c 100644
  		info.width=source.Width;info.height=source.Height;info.layer_count_or_depth=info.num_levels=1;
  		if(colour && !snapshot->Colour) snapshot->Colour=SDL_CreateGPUTexture(GpuDevice,&info);
  		if(depth && !snapshot->Depth && source.Depth && DepthSampleable && Create_Scene_Depth_Pipeline()) {
-@@ -783,6 +1885,9 @@ void SdlGpuFrame::Clear_Back_Buffer(bool colour, bool depth, bool stencil, uint3
+@@ -743,6 +1845,10 @@ bool SdlGpuFrame::Create_Scene_Depth_Pipeline()
+ bool SdlGpuFrame::Resolve_Scene_Depth(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *source,
+ 	SDL_GPUTexture *destination, unsigned int width, unsigned int height)
+ {
++	// A resolve with no pipeline or sampler is a caller bug; refuse it here
++	// rather than hand SDL a binding whose sampler is NULL (its Vulkan
++	// backend dereferences it -- the 1.30.9 boot crash on strong GPUs).
++	if (!SceneDepthPipeline || !SceneDepthSampler) return false;
+ 	SDL_GPUColorTargetInfo colour = {};
+ 	colour.texture = destination;
+ 	colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
+@@ -783,6 +1889,9 @@ void SdlGpuFrame::Clear_Back_Buffer(bool colour, bool depth, bool stencil, uint3
  {
  	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
  	Invalidate_Water_Snapshots(colour ? target.Colour : NULL, depth ? target.Depth : NULL);
@@ -7824,7 +7835,7 @@ index 9a804e2f..59ee294c 100644
  	if (!colour && !depth && !stencil) {
  		return;
  	}
-@@ -802,12 +1907,21 @@ void SdlGpuFrame::Clear_Back_Buffer(bool colour, bool depth, bool stencil, uint3
+@@ -802,12 +1911,21 @@ void SdlGpuFrame::Clear_Back_Buffer(bool colour, bool depth, bool stencil, uint3
  bool SdlGpuFrame::Flush()
  {
  	const Uint64 start = SDL_GetTicksNS();
@@ -7851,7 +7862,7 @@ index 9a804e2f..59ee294c 100644
  	End_Batch();
  	FlushMs += (double)(SDL_GetTicksNS() - start) / 1.0e6;
  	++Flushes;
-@@ -815,6 +1929,104 @@ bool SdlGpuFrame::Flush()
+@@ -815,6 +1933,104 @@ bool SdlGpuFrame::Flush()
  	return submitted && recorded;
  }
  
@@ -7956,7 +7967,7 @@ index 9a804e2f..59ee294c 100644
  // A flush's submit, with a fence kept until the GPU is done: the ones done are let go, and past FlushLimit the
  // oldest is waited for.  Present needs none of this, as the swapchain already bounds the frames in flight;
  // flushes had no bound (a texture updated twice in one batch flushes, as does every restore after a reset).
-@@ -860,7 +2072,11 @@ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
+@@ -860,7 +2076,11 @@ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
  	}
  	const Uint64 start = SDL_GetTicksNS();
  	const bool waited = SDL_WaitForGPUFences(GpuDevice, true, &fence, 1);
@@ -7969,7 +7980,7 @@ index 9a804e2f..59ee294c 100644
  	SDL_ReleaseGPUFence(GpuDevice, fence);
  	return waited;
  }
-@@ -910,7 +2126,8 @@ bool SdlGpuFrame::Submit_Offscreen(SDL_GPUCommandBuffer * commands)
+@@ -910,7 +2130,8 @@ bool SdlGpuFrame::Submit_Offscreen(SDL_GPUCommandBuffer * commands)
  }
  
  void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int & flushes, double & acquire_ms,
@@ -7979,7 +7990,7 @@ index 9a804e2f..59ee294c 100644
  {
  	flush_ms = FlushMs;
  	fence_ms = FenceMs;
-@@ -921,6 +2138,11 @@ void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int
+@@ -921,6 +2142,11 @@ void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int
  	NotVisible = 0;
  	not_shown = NotShown;
  	NotShown = 0;
@@ -7991,7 +8002,7 @@ index 9a804e2f..59ee294c 100644
  	OffscreenMs = 0.0;
  	FlushMs = 0.0;
  	FenceMs = 0.0;
-@@ -1103,14 +2325,77 @@ bool SdlGpuFrame::Copy_To_Front(SDL_GPUCommandBuffer * commands)
+@@ -1103,14 +2329,77 @@ bool SdlGpuFrame::Copy_To_Front(SDL_GPUCommandBuffer * commands)
  	return true;
  }
  
@@ -8072,7 +8083,7 @@ index 9a804e2f..59ee294c 100644
  	if (Window != NULL) {
  		SDL_GPUTexture * swapchain = NULL;
  		Uint32 width = 0;
-@@ -1158,11 +2443,15 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+@@ -1158,11 +2447,15 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
  		if (DisplayTexture != NULL) {
  			ok = Present_Into(commands, DisplayTexture, BackWidth, BackHeight, BACK_BUFFER_FORMAT, ramp) && ok;
  		}
@@ -8088,7 +8099,7 @@ index 9a804e2f..59ee294c 100644
  	End_Batch();
  	return submitted && ok;
  }
-@@ -1171,13 +2460,42 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
+@@ -1171,13 +2464,42 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
  	const uint16_t (*ramp)[256])
  {
  	Refresh_Water_Snapshots();
@@ -8135,7 +8146,7 @@ index 9a804e2f..59ee294c 100644
  	End_Batch();
  	return submitted && ok;
  }
-@@ -1268,3 +2586,1388 @@ bool SdlGpuFrame::Read_Back(SDL_GPUTexture * texture, unsigned int width, unsign
+@@ -1268,3 +2590,1400 @@ bool SdlGpuFrame::Read_Back(SDL_GPUTexture * texture, unsigned int width, unsign
  	SDL_ReleaseGPUTransferBuffer(GpuDevice, transfer);
  	return ok;
  }
@@ -9108,6 +9119,18 @@ index 9a804e2f..59ee294c 100644
 +		return false;
 +	}
 +	if (PostDepthTexture == NULL || !DepthSampleable) {
++		return false;
++	}
++	// The snapshot below is played back by Resolve_Scene_Depth, which binds
++	// SceneDepthPipeline and SceneDepthSampler -- and until 1.30.13 this was
++	// the one producer that never created them (the water snapshot and
++	// Read_Depth both call Create_Scene_Depth_Pipeline first).  On a full-tier
++	// GPU with the post chain armed the sampler was still NULL at the first
++	// shell frame, and SDL's Vulkan backend dereferenced it: a boot SIGSEGV
++	// on strong phones (Galaxy A55, Snapdragon) that the weak tier never met
++	// because the occlude never arms there.  Create them here, or do not
++	// queue the snapshot at all.
++	if (!Create_Scene_Depth_Pipeline()) {
 +		return false;
 +	}
 +	// The depth, resolved at this point of the batch -- the Windows
