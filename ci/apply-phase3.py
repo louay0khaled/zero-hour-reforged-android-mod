@@ -240,7 +240,10 @@ public class RfxGameActivity extends SDLActivity {
     // the user folder's Options.ini -- the file our own engine keeps its
     // options in. The engine reads the GX_UI_SCALE environment variable
     // instead (UserUiScale.h), so bridge it here, before the engine
-    // library loads in super.onCreate.
+    // library loads in super.onCreate. The same pass bridges two more
+    // launcher values the same way (v1.30.9): GXBarCap (the bar-height
+    // cap) as GX_BAR_CAP, and ResolutionFontAdjustment (the text-size
+    // slider's key, which the engine itself never reads) as GX_FONT_ADJ.
     private void applyInterfaceScale(java.io.File userDir) {
         try {
             if (userDir == null) return;
@@ -255,10 +258,30 @@ public class RfxGameActivity extends SDLActivity {
                     if (parts.length == 2
                             && parts[0].trim().equalsIgnoreCase("GXUiScale")) {
                         int pct = Integer.parseInt(parts[1].trim());
-                        if (pct > 100 && pct <= 200) {
+                        if (pct > 100 && pct <= 300) {
                             Os.setenv("GX_UI_SCALE",
                                 String.valueOf(pct), true);
                         }
+                    }
+                    if (parts.length == 2
+                            && parts[0].trim().equalsIgnoreCase("GXBarCap")) {
+                        try {
+                            double cap = Double.parseDouble(parts[1].trim());
+                            if (cap > 0.0 && cap <= 1.0) {
+                                Os.setenv("GX_BAR_CAP",
+                                    String.valueOf(cap), true);
+                            }
+                        } catch (Exception ignored2) {}
+                    }
+                    if (parts.length == 2
+                            && parts[0].trim().equalsIgnoreCase("ResolutionFontAdjustment")) {
+                        try {
+                            int adj = Integer.parseInt(parts[1].trim());
+                            if (adj >= 0 && adj <= 150) {
+                                Os.setenv("GX_FONT_ADJ",
+                                    String.valueOf(adj), true);
+                            }
+                        } catch (Exception ignored3) {}
                     }
                 }
             } finally {
@@ -1609,6 +1632,63 @@ edit(SETUP, [
                 writeInterfaceScalePercent((int) slider.getValue());
             }
         });'''),
+    # 10l) v1.30.9: the interface-size slider's range grows to 300
+    ("""        interfaceScaleSlider.setValueTo(200f);""",
+     """        interfaceScaleSlider.setValueTo(300f);"""),
+    # 10m) v1.30.9: its saved-value clamp grows with the range
+    ("""                return Math.max(100, Math.min(200, Integer.parseInt(val.trim())));""",
+     """                return Math.max(100, Math.min(300, Integer.parseInt(val.trim())));"""),
+    # 10n) v1.30.9: the bar-height cap, a segmented choice under the
+    # interface-size slider (the owner's own setting beside it)
+    ("""        UiKit.helpText(content, getString(R.string.setup_interface_scale_help));
+    }
+
+    private void updateInterfaceScaleLabel(int percent) {""",
+     """        // v1.30.9: the bar-height cap, the owner's setting beside
+        // the slider: how much of the screen's height the grown
+        // control bar may take. Saved as GXBarCap in Options.ini and
+        // bridged to the engine as GX_BAR_CAP (UserUiScale.h). Until
+        // the player picks one, the engine's own default stands.
+        UiKit.helpText(content, getString(R.string.setup_bar_cap_label));
+        CharSequence[] barCapLabels = new CharSequence[] {
+            getString(R.string.setup_bar_cap_half),
+            getString(R.string.setup_bar_cap_two_thirds),
+            getString(R.string.setup_bar_cap_max)
+        };
+        UiKit.segmented(content, barCapLabels, readBarCapIndex(), index ->
+            writeBarCap(BAR_CAP_VALUES[index]));
+
+        UiKit.helpText(content, getString(R.string.setup_interface_scale_help));
+    }
+
+    private static final String[] BAR_CAP_VALUES = { "0.52", "0.65", "1.0" };
+
+    private int readBarCapIndex() {
+        String val = readKeyValueFile(optionsIniFile()).get("GXBarCap");
+        if (val != null) {
+            for (int i = 0; i < BAR_CAP_VALUES.length; i++) {
+                if (BAR_CAP_VALUES[i].equals(val.trim())) {
+                    return i;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private void writeBarCap(String value) {
+        File file = optionsIniFile();
+        // Seeded from DefaultOptions.ini when new, like writeInterfaceScalePercent().
+        java.util.LinkedHashMap<String, String> prefs;
+        if (!file.isFile()) {
+            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(defaultOptionsIniFile()));
+        } else {
+            prefs = new java.util.LinkedHashMap<>(readKeyValueFile(file));
+        }
+        prefs.put("GXBarCap", value);
+        writeKeyValueFile(file, prefs);
+    }
+
+    private void updateInterfaceScaleLabel(int percent) {"""),
     # 10j) the migrations run once, from onCreate
     ('''        moveOffVulkanOnce();
     }''',
@@ -1919,6 +1999,10 @@ PRODUCT_STRINGS_EN = [
     ('setup_lan_row', 'Local network'),
     ('setup_update_available', 'Update available: %1$s'),
     ('setup_update_open', 'Open the download page'),
+    ('setup_bar_cap_label', 'Control bar height limit'),
+    ('setup_bar_cap_half', 'Half screen'),
+    ('setup_bar_cap_two_thirds', 'Two thirds'),
+    ('setup_bar_cap_max', 'Maximum'),
 ]
 PRODUCT_STRINGS_AR = [
     ('setup_card_gfx_preset', 'الرسومات'),
@@ -1939,6 +2023,10 @@ PRODUCT_STRINGS_AR = [
     ('setup_lan_row', 'الشبكة المحلية'),
     ('setup_update_available', 'يوجد تحديث: %1$s'),
     ('setup_update_open', 'فتح صفحة التنزيل'),
+    ('setup_bar_cap_label', 'حدّ ارتفاع شريط التحكم'),
+    ('setup_bar_cap_half', 'نصف الشاشة'),
+    ('setup_bar_cap_two_thirds', 'ثلثا الشاشة'),
+    ('setup_bar_cap_max', 'أقصى حدّ'),
 ]
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
