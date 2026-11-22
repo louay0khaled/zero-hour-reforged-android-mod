@@ -1870,7 +1870,7 @@ index aa7efb26..b70ed8a8 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
-index 951d3d8a..500b07cf 100644
+index 951d3d8a..e978a1df 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
 @@ -76,6 +76,7 @@
@@ -1906,7 +1906,25 @@ index 951d3d8a..500b07cf 100644
  	m_rightHUDWindow = NULL;
  	m_rightHUDCameoWindow = NULL;
  	for( i = 0; i < MAX_RIGHT_HUD_UPGRADE_CAMEOS; i++ )
-@@ -1502,8 +1514,26 @@ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
+@@ -1477,7 +1489,16 @@ static const Real theHudSeamDesignX[ ControlBar::CB_PANEL_COUNT - 1 ] = { 182.0f
+ 
+ void ControlBarHudPieceTransform( Int panel, Real dispW, Real dispH, Real *sx, Real *sy, Real *originX )
+ {
+-	*sy = dispH / CONTROL_BAR_DESIGN_H;
++	// The piece scale IS the HUD page scale (ControlBarHudScaleFor without its
++	// percent dressing): at interface size 100% it is exactly dispH /
++	// CONTROL_BAR_DESIGN_H as this line always computed, and above 100% it
++	// carries the owner's interface size under that function's own caps (the
++	// display's horizontal stretch and his bar-height cap, GX_BAR_CAP). Every
++	// bar-geometry consumer funnels through here -- placeInPanel, layoutPanels,
++	// ControlBarPanelDesignToScreen, ControlBarLayoutUniform -- so this is the
++	// one place the owner's size reaches the bar; the scale functions alone
++	// never moved a window (device verdict on 1.30.10, wave-8 record SS450).
++	*sy = ControlBarHudScaleFor( (Int)dispW, (Int)dispH ) * 100.0f / CONTROL_BAR_HUD_PERCENT;
+ 	*sx = *sy * HUD_ART_ASPECT * CONTROL_BAR_DESIGN_H / CONTROL_BAR_DESIGN_W;
+ 	*originX = dispW * thePanelAnchorFraction[ panel ] - thePanelAnchorDesignX[ panel ] * *sx;
+ }
+@@ -1502,8 +1523,26 @@ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
  	const Real loadScaleX = (Real)displayWidth / CONTROL_BAR_DESIGN_W;
  	const Real loadScaleY = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
  	const Real s = loadScaleX < loadScaleY ? loadScaleX : loadScaleY;
@@ -1935,7 +1953,7 @@ index 951d3d8a..500b07cf 100644
  }
  
  //-------------------------------------------------------------------------------------------------
-@@ -1518,7 +1548,26 @@ Real ControlBarUniformScale( void )
+@@ -1518,7 +1557,26 @@ Real ControlBarUniformScale( void )
  //-------------------------------------------------------------------------------------------------
  Real ControlBarHudScaleFor( Int displayWidth, Int displayHeight )
  {
@@ -1963,7 +1981,7 @@ index 951d3d8a..500b07cf 100644
  }
  
  //-------------------------------------------------------------------------------------------------
-@@ -2257,6 +2306,18 @@ void ControlBar::layoutPanels( void )
+@@ -2257,6 +2315,18 @@ void ControlBar::layoutPanels( void )
  
  }  // end layoutPanels
  
@@ -1982,7 +2000,7 @@ index 951d3d8a..500b07cf 100644
  /// every place layoutPanels remembers for a window and everything under it, moved across by dx
  static void shiftPlaces( GameWindow *window, Int dx )
  {
-@@ -2445,6 +2506,9 @@ void ControlBar::init( void )
+@@ -2445,6 +2515,9 @@ void ControlBar::init( void )
  	// TheCommandStore loaded the buttons and sets before the game logic existed; their images are ours
  	postProcessCommands();
  
@@ -1992,7 +2010,7 @@ index 951d3d8a..500b07cf 100644
  	// Init the scheme manager, this will call it's won INI init funciton.
  	m_controlBarSchemeManager = NEW ControlBarSchemeManager;
  	m_controlBarSchemeManager->init();
-@@ -2472,6 +2536,13 @@ void ControlBar::shutdownWindows( void )
+@@ -2472,6 +2545,13 @@ void ControlBar::shutdownWindows( void )
  	}
  	m_scienceLayout = NULL;
  
@@ -2006,7 +2024,7 @@ index 951d3d8a..500b07cf 100644
  	if( m_buildToolTipLayout )
  	{
  		m_buildToolTipLayout->destroyWindows();
-@@ -2569,6 +2640,10 @@ void ControlBar::initWindows( void )
+@@ -2569,6 +2649,10 @@ void ControlBar::initWindows( void )
  		m_scienceLayout = TheWindowManager->winCreateLayout("GeneralsExpPoints.wnd");
  		m_scienceLayout->hide(TRUE);
  
@@ -2017,7 +2035,7 @@ index 951d3d8a..500b07cf 100644
  		//
  		// The rank screen is one painting with the science cameos placed on it, authored at
  		// 210..604 x 3..434.  Stretched separately in x and y it is a third too wide on a 16:9
-@@ -2820,6 +2895,7 @@ void ControlBar::initWindows( void )
+@@ -2820,6 +2904,7 @@ void ControlBar::initWindows( void )
  //-------------------------------------------------------------------------------------------------
  void ControlBar::reset( void )
  {
@@ -2025,7 +2043,7 @@ index 951d3d8a..500b07cf 100644
  	hideSpecialPowerShortcut();
  	// do not destroy the rally drawable, it will get destroyed with everythign else during a reset
  	m_rallyPointDrawableID = INVALID_DRAWABLE_ID;
-@@ -2963,11 +3039,52 @@ void ControlBar::update( void )
+@@ -2963,11 +3048,52 @@ void ControlBar::update( void )
  
  
  	// every other use of m_buildToolTipLayout is null-guarded; this one was not
@@ -2078,7 +2096,7 @@ index 951d3d8a..500b07cf 100644
  /*
  	else if( m_buildToolTipLayout )
  	{
-@@ -4410,6 +4527,122 @@ void ControlBar::postProcessCommands( void )
+@@ -4410,6 +4536,122 @@ void ControlBar::postProcessCommands( void )
  	}
  }
  
@@ -3579,10 +3597,32 @@ index 00000000..45be2574
 +	return MSG_IGNORED;
 +}
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
-index 520609a6..bcdda814 100644
+index 520609a6..b735c734 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
-@@ -1387,6 +1387,24 @@ static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, In
+@@ -314,6 +314,13 @@ static void fitWaterOptionsTabCaption( GameWindow *tab )
+ 	if( !caption ) return;
+ 	caption->setText( tab->winGetText() );
+ 	const Int minimum = 8;
++	// The shrink loop derives each request from the returned font's own
++	// pointSize, so the launcher text-size multiplier (FontLibrary::getFont)
++	// must not re-apply on top of it: a multiplied size fed back as
++	// (size - 1) comes back larger, the caption never fits and the loop
++	// never ends (device hang on 1.30.10, wave-8 record SS450). Suppressed,
++	// the loop walks the authored sizes down and converges.
++	TheFontLibrary->pushTextScaleSuppression();
+ 	for( ;; )
+ 	{
+ 		caption->setFont( font );
+@@ -322,6 +329,7 @@ static void fitWaterOptionsTabCaption( GameWindow *tab )
+ 		if( !smaller ) break;
+ 		font = smaller;
+ 	}
++	TheFontLibrary->popTextScaleSuppression();
+ 	tab->winSetFont( font );
+ 	TheDisplayStringManager->freeDisplayString( caption );
+ }
+@@ -1387,6 +1395,24 @@ static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, In
  	const Int desktopHeight = monitor.rect.bottom - monitor.rect.top;
  
  	menuModeCount = listDisplayModes( monitor.device, menuModes, MAX_DISPLAY_MODE_ENTRIES );
