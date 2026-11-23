@@ -6640,7 +6640,7 @@ index 01deca55..18c3ac7d 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index 9a804e2f..f0462136 100644
+index 9a804e2f..4fc13039 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 @@ -20,6 +20,10 @@
@@ -8842,7 +8842,7 @@ index 9a804e2f..f0462136 100644
 +		}
 +		if (scale == 1.0f) {
 +			// (1.30.14) the launcher's render-scale steps arrive as
-+			// GX_RENDER_SCALE (85 / 75).  Until 1.30.13 they scaled the
++			// GX_RENDER_SCALE (85 / 75 / 50).  Until 1.30.13 they scaled the
 +			// SDL window instead of these targets -- and Android's
 +			// fullscreen window ignores the requested size entirely, so
 +			// the setting changed nothing on the phone while the log
@@ -8851,7 +8851,7 @@ index 9a804e2f..f0462136 100644
 +			const char *gx = getenv("GX_RENDER_SCALE");
 +			if (gx != NULL) {
 +				const int pct = atoi(gx);
-+				if (pct == 85 || pct == 75)
++				if (pct == 85 || pct == 75 || pct == 50)
 +					scale = pct / 100.0f;
 +			}
 +		}
@@ -16435,7 +16435,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..c88be552 100644
+index fcca0bb1..c3b68ff6 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16484,7 +16484,7 @@ index fcca0bb1..c88be552 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.18 features: d1-merge %s, adpf %s, render-scale %s, shadow gate asks live depth (SunShadow::Scene_Has_Stencil), astc runtime-probe (SdlResourceMirrors line)\n",
++		DEBUG_LOG(( "[bundle] 1.30.18 features: d1-merge %s, adpf %s, render-scale %s, stencil gate asks live depth (shadows + behind-building markers), astc runtime-probe (SdlResourceMirrors line)\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -19937,6 +19937,46 @@ index aa514d43..947cb2ed 100644
  			gatherHeatHaze( rinfo.Camera, m_frameFires, m_frameFireFades, m_frameExhausts, m_frameExhaustFades );
  	}
  	// Only a CPU drawn smoke system takes a light (pickSmokeLights); with none, the walk over every
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+index 193b79df..82a89575 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+@@ -151,7 +151,7 @@ static ShaderClass PlayerColorShader(SC_PLAYER_COLOR);
+ // written back: a device reset that loses the stencil for a moment must not clear the option.
+ static Bool behindBuildingMarkersEnabled()
+ {
+-	return TheGlobalData->m_enableBehindBuildingMarkers && DX8Wrapper::Has_Stencil();
++	return TheGlobalData->m_enableBehindBuildingMarkers && (DX8Wrapper::Has_Stencil() || SunShadow::Scene_Has_Stencil(DX8Wrapper::_Get_D3D_Device()));
+ }
+ 
+ //=============================================================================
+@@ -1152,7 +1152,7 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
+ #ifdef USE_NON_STENCIL_OCCLUSION
+ 	flushOccludedObjects(rinfo);
+ #else
+-	if (DX8Wrapper::Has_Stencil())
++	if ((DX8Wrapper::Has_Stencil() || SunShadow::Scene_Has_Stencil(DX8Wrapper::_Get_D3D_Device())))
+ 		flushOccludedObjectsIntoStencil(rinfo);
+ #endif
+ 
+@@ -2000,7 +2000,7 @@ void RTS3DScene::flushOccludedObjects(RenderInfoClass & rinfo)
+ 	{
+ 		Int localPlayerIndex = ThePlayerList ? TheObserverCamera.getShroudPlayerIndex() : 0;
+ 
+-		if (DX8Wrapper::Has_Stencil())	//just in case we have shadows, disable them over occluded pixels.
++		if ((DX8Wrapper::Has_Stencil() || SunShadow::Scene_Has_Stencil(DX8Wrapper::_Get_D3D_Device())))	//just in case we have shadows, disable them over occluded pixels.
+ 		{
+ 			//Set all stencil pixels of potentially occluded objects to 128.
+ 			DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILENABLE, TRUE );
+@@ -2037,7 +2037,7 @@ void RTS3DScene::flushOccludedObjects(RenderInfoClass & rinfo)
+ 		//Now draw the normal models so they cover up the colored models on any pixels that
+ 		//Normal models will clear stencil value from 128 back to 0 where the object pixels are
+ 		//not occluded but will leave  128 in stencil where still occluded.
+-		if (DX8Wrapper::Has_Stencil())
++		if ((DX8Wrapper::Has_Stencil() || SunShadow::Scene_Has_Stencil(DX8Wrapper::_Get_D3D_Device())))
+ 			DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILREF,      0 );
+ 
+ 		for (i=0; i<m_occludedObjectsCount; i++)
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
 index 68c582f3..f70eac9a 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp

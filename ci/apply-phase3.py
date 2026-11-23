@@ -1717,7 +1717,8 @@ edit(SETUP, [
         CharSequence[] renderScaleLabels = new CharSequence[] {
             getString(R.string.setup_render_scale_full),
             getString(R.string.setup_render_scale_85),
-            getString(R.string.setup_render_scale_75)
+            getString(R.string.setup_render_scale_75),
+            getString(R.string.setup_render_scale_50)
         };
         UiKit.segmented(content, renderScaleLabels, readRenderScaleIndex(), index ->
             writeRenderScale(RENDER_SCALE_VALUES[index]));
@@ -1728,7 +1729,7 @@ edit(SETUP, [
 
     private static final String[] BAR_CAP_VALUES = { "0.52", "0.65", "1.0" };
 
-    private static final String[] RENDER_SCALE_VALUES = { "100", "85", "75" };
+    private static final String[] RENDER_SCALE_VALUES = { "100", "85", "75", "50" };
 
     private int readRenderScaleIndex() {
         String val = readKeyValueFile(optionsIniFile()).get("GXRenderScale");
@@ -2083,6 +2084,7 @@ PRODUCT_STRINGS_EN = [
     ('setup_render_scale_full', 'Full 100%'),
     ('setup_render_scale_85', '85%'),
     ('setup_render_scale_75', '75%'),
+    ('setup_render_scale_50', '50%'),
     ('setup_interface_scale_note', 'Menus and the control bar grow up to their own limits (about 1.25x-1.6x); the match lobby keeps its authored size.'),
 ]
 PRODUCT_STRINGS_AR = [
