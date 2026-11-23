@@ -6255,7 +6255,7 @@ index 9a6ef7ad..93e82795 100644
  	if (combiner.ShadowReceiving) {
  		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
-index 41e2ebff..2c627829 100644
+index 41e2ebff..090adc50 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
 @@ -1,6 +1,10 @@
@@ -6340,7 +6340,7 @@ index 41e2ebff..2c627829 100644
  void PosixDevice9::Build_Sun_Constants(SdlEnginePixelConstants &constants) const
  {
      std::memcpy(constants.ShadowFromClip,Sun->FromClip,sizeof(Sun->FromClip));
-@@ -345,13 +406,101 @@ void PosixDevice9::Build_Sun_Constants(SdlEnginePixelConstants &constants) const
+@@ -345,15 +406,111 @@ void PosixDevice9::Build_Sun_Constants(SdlEnginePixelConstants &constants) const
      constants.VolumeParameters[1] = Sun->SmokeFilled ? SunSmoke::SelfGain : 0;
      constants.VolumeParameters[2] = Sun_Camera_Space() ? 1 : 0;
      constants.VolumeParameters[3] = SunSmoke::SelfCurve;
@@ -6442,7 +6442,17 @@ index 41e2ebff..2c627829 100644
 +}
  bool FillSmoke(IDirect3DDevice9 *d,const float *c,unsigned n,float s) { return d && static_cast<PosixDevice9*>(d)->Fill_Sun_Smoke(c,n,s); }
  bool CasterEffects(IDirect3DDevice9 *d) { return d && static_cast<PosixDevice9*>(d)->Get_Gpu(); }
++bool Scene_Has_Stencil(IDirect3DDevice9 *d) {
++    if (!d) return false;
++    SdlGpuFrame *frame = static_cast<PosixDevice9*>(d)->Get_Gpu();
++    if (!frame) return false;
++    const unsigned int format = frame->Depth_Format();
++    return format == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT
++        || format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
++}
  void SetCasterEffect(IDirect3DDevice9 *d,unsigned e,const float p[4]) { if(d) static_cast<PosixDevice9*>(d)->Set_Sun_Caster_Effect(e,p); }
+ CasterEffect GetCasterEffect(IDirect3DDevice9 *d) {
+     CasterEffect effect;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
 index 01deca55..18c3ac7d 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
@@ -16425,7 +16435,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..90849b25 100644
+index fcca0bb1..c88be552 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16474,7 +16484,7 @@ index fcca0bb1..90849b25 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.17 features: d1-merge %s, adpf %s, render-scale %s, shadow-create diag on, astc runtime-probe (SdlResourceMirrors line)\n",
++		DEBUG_LOG(( "[bundle] 1.30.18 features: d1-merge %s, adpf %s, render-scale %s, shadow gate asks live depth (SunShadow::Scene_Has_Stencil), astc runtime-probe (SdlResourceMirrors line)\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -19582,7 +19592,7 @@ index 00000000..5b4017b6
 +	return m_queued;
 +}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
-index 1a7bd439..870fc2e8 100644
+index 1a7bd439..b2bbbe95 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 @@ -60,6 +60,7 @@
@@ -19745,19 +19755,25 @@ index 1a7bd439..870fc2e8 100644
  	// Trees have no volume-shadow entry: batched foliage and object palms used
  	// separate flattened silhouettes. Capture their actual geometry in the sun map.
  	sunInfo.drawEffect = DRAW_EFFECT_NONE;
-@@ -5218,8 +5305,11 @@ void W3DVolumetricShadowManager::reset( void )
+@@ -5218,8 +5305,16 @@ void W3DVolumetricShadowManager::reset( void )
  // ============================================================================
  W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj, Shadow::ShadowTypeInfo *shadowInfo, Drawable *draw)
  {
+-	if (!DX8Wrapper::Has_Stencil() || !robj || !TheGlobalData->m_useShadowVolumes)
 +	++g_shadowAddCalls;
- 	if (!DX8Wrapper::Has_Stencil() || !robj || !TheGlobalData->m_useShadowVolumes)
++	/* The stencil question goes to the live backend as well as the wrapper's paper
++	   parameters: on the SDL backend the frame owns a D24S8/D32S8 depth while the
++	   present parameters name no stencil format at all, and the paper answer alone
++	   refused every shadow this manager was ever asked for (1.30.17's counters:
++	   1912 calls, 1912 gate failures, 0 created). */
++	if (!(DX8Wrapper::Has_Stencil() || SunShadow::Scene_Has_Stencil(DX8Wrapper::_Get_D3D_Device())) || !robj || !TheGlobalData->m_useShadowVolumes)
 +	{	++g_shadowAddGateFail;
  		return NULL;	//right now we require a stencil buffer
 +	}
  
  	W3DShadowGeometry *sg=NULL;
  	if (!robj)
-@@ -5238,7 +5328,9 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
+@@ -5238,7 +5333,9 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
  		//try loading again
  		sg=m_W3DShadowGeometryManager->Get_Geom(name);
  		if (sg==NULL)
@@ -19767,7 +19783,7 @@ index 1a7bd439..870fc2e8 100644
  	}
  
  	W3DVolumetricShadow *shadow = NEW W3DVolumetricShadow;	// poolify
-@@ -5282,6 +5374,7 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
+@@ -5282,6 +5379,7 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
  	// add to our shadow list through the shadow next links
  	shadow->m_next = m_shadowList;
  	m_shadowList = shadow;	
@@ -19775,7 +19791,7 @@ index 1a7bd439..870fc2e8 100644
  	return shadow;
  }
  
-@@ -5318,6 +5411,7 @@ void W3DVolumetricShadowManager::removeShadow(W3DVolumetricShadow *shadow)
+@@ -5318,6 +5416,7 @@ void W3DVolumetricShadowManager::removeShadow(W3DVolumetricShadow *shadow)
  */
  void W3DVolumetricShadowManager::removeAllShadows(void)
  {
@@ -20370,10 +20386,10 @@ index fd1274f2..df65ccb5 100644
  
  void Win32BIGFileSystem::reset() {
 diff --git a/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h b/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
-index 1860fc2c..9df3caaa 100644
+index 1860fc2c..4b0503ca 100644
 --- a/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
 +++ b/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
-@@ -7,6 +7,9 @@ bool Begin(IDirect3DDevice9 *device, unsigned size);
+@@ -7,9 +7,17 @@ bool Begin(IDirect3DDevice9 *device, unsigned size);
  // End restores the scene and reports whether this capture can be used.
  bool End(IDirect3DDevice9 *device);
  void Clear(IDirect3DDevice9 *device);
@@ -20383,6 +20399,14 @@ index 1860fc2c..9df3caaa 100644
  // Five floats per caster: world xyz, radius and optical depth. False retains particle blob shadows.
  bool FillSmoke(IDirect3DDevice9 *device, const float *casters, unsigned count, float strength);
  bool CasterEffects(IDirect3DDevice9 *device);
++// True when the scene depth the backend actually renders with carries stencil bits.
++// The SDL backend's present parameters never name a stencil format (its frame owns
++// the depth), so DX8Wrapper::Has_Stencil's paper answer is false there while the
++// live depth is D24S8/D32S8; backends whose paper answer is truthful return false.
++bool Scene_Has_Stencil(IDirect3DDevice9 *device);
+ void SetCasterEffect(IDirect3DDevice9 *device, unsigned effect, const float parameters[4]);
+ // Coverage belongs to the queued draw, not to the caller's temporary device state.
+ // Only shadow-pass effects are captured; cosmetic scene effects keep their own path.
 diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11post.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11post.h
 index a258feef..1247a71b 100644
 --- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11post.h
@@ -20509,7 +20533,7 @@ index a258feef..1247a71b 100644
  
  #endif // DX11POST_H
 diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
-index 61be9efe..2441ad83 100644
+index 61be9efe..fa00c4cc 100644
 --- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
 +++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
 @@ -434,6 +434,27 @@ bool Direct3D11_Is_Active()
@@ -20540,6 +20564,16 @@ index 61be9efe..2441ad83 100644
  DX11DeviceClass * Direct3D11_Device()
  {
  	return Active ? &Device : NULL;
+@@ -1455,6 +1476,9 @@ void Direct3D11_Take_Frame_Cost(double & pipeline_milliseconds, unsigned & pipel
+ namespace SunShadow {
+ bool FillSmoke(IDirect3DDevice9 *,const float *c,unsigned n,float s) { return Direct3D11_Fill_Smoke_Map(c,n,s); }
+ bool CasterEffects(IDirect3DDevice9 *) { return Direct3D11_Draw_Effects(); }
++// The D3D11 backend's present parameters name its real depth format, so
++// DX8Wrapper::Has_Stencil already answers truthfully; no fallback needed.
++bool Scene_Has_Stencil(IDirect3DDevice9 *) { return false; }
+ void SetCasterEffect(IDirect3DDevice9 *,unsigned e,const float p[4]) { Direct3D11_Set_Draw_Effect(e,p); }
+ CasterEffect GetCasterEffect(IDirect3DDevice9 *) {
+     CasterEffect effect;
 diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
 index 07427f90..b740d455 100644
 --- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
