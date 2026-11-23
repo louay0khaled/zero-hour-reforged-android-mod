@@ -6630,7 +6630,7 @@ index 01deca55..18c3ac7d 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index 9a804e2f..aaf5848d 100644
+index 9a804e2f..f0462136 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 @@ -20,6 +20,10 @@
@@ -6864,7 +6864,7 @@ index 9a804e2f..aaf5848d 100644
  bool Sdl_Gamma_Is_Identity(const uint16_t (*ramp)[256])
  {
  	if (ramp == NULL) {
-@@ -112,1159 +300,6380 @@ unsigned int SdlGpuFrame::Depth_Usage() const
+@@ -112,1159 +300,6386 @@ unsigned int SdlGpuFrame::Depth_Usage() const
  		| (DepthSampleable ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);
  }
  
@@ -8813,10 +8813,13 @@ index 9a804e2f..aaf5848d 100644
 +// (C5 smoothness, v1.24) ZH_RENDER_SCALE: the scene renders into this frame's offscreen
 +// targets and Present_Into upscales them to the swapchain, so scaling the targets scales
 +// the whole pipeline's fill cost -- 0.75 takes 44% of the pixels away. Read once; the
-+// launcher sets it before the engine starts. Default 1.0 = unchanged. The stored
-+// BackWidth/BackHeight carry the scaled size, so viewports, the present log line and
-+// every consumer stay consistent with the textures actually created.
-+static float Sdl_Render_Scale()
++// launcher sets it before the engine starts. Default 1.0 = unchanged.
++// (1.30.15) The scale is applied to the game's DISPLAY size in W3DDisplay's
++// setDisplayMode clamp, so the size this frame is created/resized with already
++// carries it and the stored BackWidth/BackHeight match the composition the
++// game lays out -- viewports, the present log line and every consumer stay
++// consistent with the textures actually created.
++float Sdl_Render_Scale()
 +{
 +	static float scale = -1.0f;
 +	if (scale < 0.0f) {
@@ -8863,13 +8866,16 @@ index 9a804e2f..aaf5848d 100644
 +
 +bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
 +{
-+	const float renderScale = Sdl_Render_Scale();
-+	if (renderScale < 1.0f) {
-+		width = (unsigned int)(width * renderScale + 0.5f);
-+		height = (unsigned int)(height * renderScale + 0.5f);
-+		if (width < 1) width = 1;
-+		if (height < 1) height = 1;
-+	}
++	// (1.30.15) The targets are created AT the size given: on Android the
++	// render scale is applied once, upstream, where W3DDisplay's
++	// setDisplayMode clamp turns the panel size into the game's display
++	// size -- so the composition, the display size touch maps against and
++	// these targets are one and the same number.  Until 1.30.14 the scale
++	// was applied HERE instead and the game went on composing menus, HUD
++	// and views in the full panel space: everything past the scaled edge
++	// was clipped inside the buffer and Present upscaled a cropped
++	// picture.  Sdl_Render_Scale() is still consulted by the display-mode
++	// clamp (and keeps its one-time stderr line there).
 +	SDL_GPUTextureCreateInfo info;
 +	SDL_zero(info);
 +	info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -16419,7 +16425,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..094bce64 100644
+index fcca0bb1..1daeb614 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16430,7 +16436,7 @@ index fcca0bb1..094bce64 100644
  #include "W3DDevice/GameClient/W3DGameClient.h"
  #include "PosixDevice/Common/PosixFileResolutionDump.h"
  #include "MilesAudioDevice/MilesAudioManager.h"
-@@ -217,6 +218,24 @@ void SdlGameEngine::createWindow( void )
+@@ -217,6 +218,27 @@ void SdlGameEngine::createWindow( void )
  		width = bounds.w;
  		height = bounds.h;
  	}
@@ -16448,24 +16454,27 @@ index fcca0bb1..094bce64 100644
 +	// is NOT applied to this window: on Android the fullscreen SDL window is
 +	// born at the display's size whatever is asked for here, which is why the
 +	// 1.30.13 window scaling changed nothing on the phone.  The scale lives
-+	// in the frame targets instead -- Sdl_Render_Scale() in SdlGpuFrame.cpp
-+	// reads the same GX_RENDER_SCALE and shrinks the offscreen targets that
-+	// Present_Into upscales, which is where the pixels are actually spent.
++	// in the game's DISPLAY size instead (1.30.15): W3DDisplay's
++	// setDisplayMode clamp reads Sdl_Render_Scale() and shrinks the size
++	// the game composes at, so the frame targets -- created at that size --
++	// hold the whole picture and Present_Into upscales it to this window.
++	// (1.30.14 shrank only the targets and the full-size composition was
++	// clipped inside them: cropped menus at 85%.)
 +#endif
  
  	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", width, height, flags );
  	if (m_window == NULL)
-@@ -240,6 +259,17 @@ void SdlGameEngine::createWindow( void )
+@@ -240,6 +262,17 @@ void SdlGameEngine::createWindow( void )
  	DEBUG_LOG(( "SdlGameEngine: window %dx%d, %s%s%s\n", width, height,
  		m_request.windowed ? "windowed" : "fullscreen", m_request.borderless ? ", borderless" : "",
  		m_request.hidden ? ", hidden" : "" ));
 +	{
-+		// [bundle 1.30.13] one line the owner can read in every log: what this build
++		// [bundle 1.30.15] one line the owner can read in every log: what this build
 +		// carries and what is switched on, resolved from the same switches the code reads.
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.13 features: d1-merge %s, adpf %s, render-scale %s, astc runtime-probe (SdlResourceMirrors line)\n",
++		DEBUG_LOG(( "[bundle] 1.30.15 features: d1-merge %s, adpf %s, render-scale %s, astc runtime-probe (SdlResourceMirrors line)\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -16473,7 +16482,7 @@ index fcca0bb1..094bce64 100644
  
  	s_titledWindow = m_window;
  	TheApplicationWindowTitleHook = setTitleOfWindow;
-@@ -368,6 +398,9 @@ void SdlGameEngine::serviceWindowsOS( void )
+@@ -368,6 +401,9 @@ void SdlGameEngine::serviceWindowsOS( void )
  				break;
  		}
  	}
@@ -19023,6 +19032,26 @@ index 00000000..9805d4a3
 +	}
 +
 +}  // namespace TouchInput
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
+index 1aa60b61..f48e7268 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
+@@ -1940,7 +1940,14 @@ void W3DModelDraw::setHidden(Bool hidden)
+ 	if (m_shadow)
+ 		m_shadow->enableShadowRender(!hidden);
+ 
+-	m_shadowEnabled = hidden;
++	// (1.30.15) This assignment was inverted -- it stored the HIDDEN state in
++	// the ENABLED flag, so the spawn-time updateHiddenStatus(hidden = FALSE)
++	// every drawable receives switched its shadows off for good: shadows were
++	// created with enableShadowRender(FALSE) and the shadow map's census read
++	// 0 casters in live battles while the independent smoke/fire map filled
++	// normally (device logs on 1.30.14).  Hidden means NOT enabled, as the
++	// enableShadowRender(!hidden) call above and setShadowsEnabled() agree.
++	m_shadowEnabled = !hidden;
+ 
+ 	if (m_terrainDecal)
+ 		m_terrainDecal->enableShadowRender(!hidden);
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DStaticText.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DStaticText.cpp
 index 855ac561..80a354c6 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/Gadget/W3DStaticText.cpp
@@ -19690,7 +19719,7 @@ index 1a7bd439..8b55e9fe 100644
  	// separate flattened silhouettes. Capture their actual geometry in the sun map.
  	sunInfo.drawEffect = DRAW_EFFECT_NONE;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
-index 827031df..dcda52b3 100644
+index 827031df..6a83aa6f 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 @@ -37,6 +37,7 @@ static void drawFramerateBar(void);
@@ -19709,7 +19738,7 @@ index 827031df..dcda52b3 100644
  #include "Common/GlobalData.h"
  #include "Common/Monitors.h"
  #include "Common/OptionsCatalog.h"
-@@ -874,6 +876,25 @@ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt
+@@ -874,6 +876,43 @@ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt
  {
  	extern Bool ApplicationIsBorderless;
  
@@ -19729,13 +19758,31 @@ index 827031df..dcda52b3 100644
 +			xres = (UnsignedInt)( panel.right - panel.left );
 +			yres = (UnsignedInt)( panel.bottom - panel.top );
 +		}
++		// (1.30.15) The render scale shrinks the size the game COMPOSES at,
++		// here at the one place the panel size enters the game -- not only
++		// the raster in the frame targets, as 1.30.14 had it: the game kept
++		// laying out menus, HUD and views in the full panel space, so
++		// everything past the scaled edge was clipped inside the smaller
++		// buffer and Present upscaled a cropped picture (device verdict on
++		// 1.30.14: menus cut at the right and bottom at 85%).  Scaling here
++		// makes the composition size, the display size touch maps against
++		// and the target size the same number; Present_Into still upscales
++		// the finished frame to the panel's real swapchain.
++		const float renderScale = Sdl_Render_Scale();
++		if( renderScale < 1.0f )
++		{
++			xres = (UnsignedInt)( (float)xres * renderScale + 0.5f );
++			yres = (UnsignedInt)( (float)yres * renderScale + 0.5f );
++			if( xres < 1 ) xres = 1;
++			if( yres < 1 ) yres = 1;
++		}
 +	}
 +#endif
 +
  	// WW3D2 cannot see GlobalData, so a vsync change has to be pushed in before the reset below
  	// the way the sample count is pushed in before the device exists.  The monitor too: a fullscreen
  	// game changes that monitor's mode and nobody else's.
-@@ -1351,6 +1372,12 @@ void W3DDisplay::init( void )
+@@ -1351,6 +1390,12 @@ void W3DDisplay::init( void )
  	DX8WebBrowser::Initialize();
  #endif
  
@@ -20394,10 +20441,24 @@ index 61be9efe..2441ad83 100644
  {
  	return Active ? &Device : NULL;
 diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
-index 07427f90..a243b484 100644
+index 07427f90..b740d455 100644
 --- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
 +++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
-@@ -369,6 +369,113 @@ const char * Direct3D11_Post_Diagnostic();
+@@ -350,6 +350,13 @@ long Direct3D11_Device_Removed_Reason();
+ // does not need a device reset the way Direct3D 9's presentation interval does.
+ void Direct3D11_Set_VSync(bool enabled);
+ 
++// The render scale (ZH_RENDER_SCALE, else the launcher's GX_RENDER_SCALE
++// steps 85 / 75, else 1.0), defined by the SDL GPU frame.  W3DDisplay's
++// Android display-mode clamp reads it so the size the game composes at
++// shrinks with the raster (1.30.15); before that only the frame targets
++// shrank and the full-size composition was clipped inside them.
++float Sdl_Render_Scale();
++
+ // -dx11post: the effects run over the finished frame, named in the order they run, as in "fxaa" or
+ // "fxaa,sharpen".  "off" or an empty chain draws straight into the swap chain the way the backend
+ // always has.  Returns false for a name it does not know and turns the chain off, so a misspelt
+@@ -369,6 +376,113 @@ const char * Direct3D11_Post_Diagnostic();
  // is called from is as much a part of the feature as the shader is.
  void Direct3D11_Finish_Scene();
  
