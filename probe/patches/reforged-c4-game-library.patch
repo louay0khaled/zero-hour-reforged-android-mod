@@ -16425,7 +16425,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..1daeb614 100644
+index fcca0bb1..2e204d2c 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16469,12 +16469,12 @@ index fcca0bb1..1daeb614 100644
  		m_request.windowed ? "windowed" : "fullscreen", m_request.borderless ? ", borderless" : "",
  		m_request.hidden ? ", hidden" : "" ));
 +	{
-+		// [bundle 1.30.15] one line the owner can read in every log: what this build
++		// [bundle 1.30.16] one line the owner can read in every log: what this build
 +		// carries and what is switched on, resolved from the same switches the code reads.
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.15 features: d1-merge %s, adpf %s, render-scale %s, astc runtime-probe (SdlResourceMirrors line)\n",
++		DEBUG_LOG(( "[bundle] 1.30.16 features: d1-merge %s, adpf %s, render-scale %s, astc runtime-probe (SdlResourceMirrors line)\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -19719,7 +19719,7 @@ index 1a7bd439..8b55e9fe 100644
  	// separate flattened silhouettes. Capture their actual geometry in the sun map.
  	sunInfo.drawEffect = DRAW_EFFECT_NONE;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
-index 827031df..6a83aa6f 100644
+index 827031df..97945e74 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 @@ -37,6 +37,7 @@ static void drawFramerateBar(void);
@@ -19782,7 +19782,42 @@ index 827031df..6a83aa6f 100644
  	// WW3D2 cannot see GlobalData, so a vsync change has to be pushed in before the reset below
  	// the way the sample count is pushed in before the device exists.  The monitor too: a fullscreen
  	// game changes that monitor's mode and nobody else's.
-@@ -1351,6 +1390,12 @@ void W3DDisplay::init( void )
+@@ -1141,8 +1180,32 @@ void W3DDisplay::init( void )
+ 
+ 	// set our default width and height and bit depth
+ 	/// @todo we should set this according to options read from a file
+-	setWidth( TheGlobalData->m_xResolution );
+-	setHeight( TheGlobalData->m_yResolution );
++	// (1.30.16) The render scale applies HERE, where the display takes its
++	// size from GlobalData on the boot path.  1.30.15 applied it in
++	// setDisplayMode instead -- which boot never calls (it runs only on an
++	// in-game resolution change), so the 75% session still composed and
++	// rendered at the full panel size (device log on 1.30.15: the back
++	// buffer stayed 1640x720 and no scale line ever printed).  The
++	// GlobalData values themselves are deliberately left unscaled: they
++	// are what an options save writes back, so scaling them would shrink
++	// the stored resolution further on every boot.  setDisplayMode keeps
++	// its own scaling for runtime resolution changes, whose sizes pass
++	// through the panel clamp there.
++	{
++		const float renderScale = Sdl_Render_Scale();
++		if( renderScale < 1.0f )
++		{
++			UnsignedInt scaledWidth = (UnsignedInt)( (float)TheGlobalData->m_xResolution * renderScale + 0.5f );
++			UnsignedInt scaledHeight = (UnsignedInt)( (float)TheGlobalData->m_yResolution * renderScale + 0.5f );
++			setWidth( scaledWidth > 0 ? scaledWidth : 1 );
++			setHeight( scaledHeight > 0 ? scaledHeight : 1 );
++		}
++		else
++		{
++			setWidth( TheGlobalData->m_xResolution );
++			setHeight( TheGlobalData->m_yResolution );
++		}
++	}
+ 	setBitDepth( W3D_DISPLAY_DEFAULT_BIT_DEPTH );
+ 
+ 	// Multisampling has to be known before the device exists, and WW3D2 cannot read GlobalData, so
+@@ -1351,6 +1414,12 @@ void W3DDisplay::init( void )
  	DX8WebBrowser::Initialize();
  #endif
  
