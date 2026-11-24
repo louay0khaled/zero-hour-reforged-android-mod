@@ -6482,6 +6482,44 @@ index 9a6ef7ad..815024e6 100644
  	Gpu->Record_Draw(draw);
  	if (combiner.ShadowReceiving) {
  		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Resources.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Resources.cpp
+index c915ee82..7c0e896c 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Resources.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Resources.cpp
+@@ -28,6 +28,8 @@
+ #include "PosixImageOps.h"
+ #include "PosixResources9.h"
+ #include "SdlCreationLog.h"
++#include "Platform/SunShadow.h"	// Scene_Has_Stencil: the GPU truth the Clear guard below asks
++#include <stdio.h>
+ 
+ #include <string.h>
+ 
+@@ -464,8 +466,22 @@ RenderResult PosixDevice9::Clear( RenderUInt32 count, const D3DRECT *rects, Rend
+ 	const bool depthAsked = (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) != 0;
+ 	if (depthAsked && DepthStencil == NULL)
+ 		return D3DERR_INVALIDCALL;		// D3D9: no depth surface to clear
+-	if ((flags & D3DCLEAR_STENCIL) && !hasStencil( imageOf( DepthStencil ).format() ))
+-		return D3DERR_INVALIDCALL;
++	if ((flags & D3DCLEAR_STENCIL) && !hasStencil( imageOf( DepthStencil ).format() )
++		&& !SunShadow::Scene_Has_Stencil( this ))
++	{
++		// Neither the paper format nor the GPU's own depth carries a stencil. The stencil
++		// bit alone must never refuse the whole clear: on the SDL backend the paper format
++		// says D32 while the live depth is D32F-S8, and the old guard killed the colour and
++		// depth clears with it — 1.30.20's black world. Drop just the stencil bit, say so
++		// once, and clear the rest.
++		static bool reported = false;
++		if (!reported)
++		{
++			reported = true;
++			fprintf(stderr, "PosixDevice9::Clear: stencil requested with no stencil surface; clearing colour+depth only\n");
++		}
++		flags &= ~D3DCLEAR_STENCIL;
++	}
+ 	if ((flags & D3DCLEAR_TARGET) && RenderTargets[0] == NULL)
+ 		return D3DERR_INVALIDCALL;
+ 	// With a window, a render target's pixels are the GPU's (the A3d render-target seam): the colour is
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
 index 41e2ebff..090adc50 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
@@ -16694,7 +16732,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..7acbb2e9 100644
+index fcca0bb1..d4cd4302 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16743,7 +16781,7 @@ index fcca0bb1..7acbb2e9 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.19 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, watches: marker/skinwatch/settings/genpowers\n",
++		DEBUG_LOG(( "[bundle] 1.30.21 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, stencil clear + clear-guard fix, watches: marker/skinwatch/settings/genpowers\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
