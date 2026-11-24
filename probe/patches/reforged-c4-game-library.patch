@@ -978,6 +978,19 @@ index 00000000..30e390e6
 +  END
 +  ENDALLCHILDREN
 +END
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/ArchiveFileSystem.h b/GeneralsMD/Code/GameEngine/Include/Common/ArchiveFileSystem.h
+index 3966f047..6a393049 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/ArchiveFileSystem.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/ArchiveFileSystem.h
+@@ -193,7 +193,7 @@ class ArchiveFileSystem : public SubsystemInterface
+ 	static Bool		isReforgedBaseArt(const AsciiString& path);
+ 
+ protected:
+-	virtual void					loadIntoDirectoryTree(const ArchiveFile *archiveFile, const AsciiString& archiveFilename, Bool overwrite = FALSE );	///< load the archive file's header information and apply it to the global archive directory tree.
++	virtual void					loadIntoDirectoryTree(const ArchiveFile *archiveFile, const AsciiString& archiveFilename, Bool overwrite = FALSE, Bool keepPlayerFiles = FALSE );	///< load the archive file's header information and apply it to the global archive directory tree.
+ 	void									prioritizeLargerFiles(const AsciiString& directory, const char *inferiorArchive, const char *superiorArchive);	///< where two archives claim the same file in this directory, keep the bigger copy.
+ 	/// Over everything already in the tree, remembering for each model it takes which archive held it.
+ 	void									mountOverRetail(ArchiveFile *archiveFile, const AsciiString& archiveFilename);
 diff --git a/GeneralsMD/Code/GameEngine/Include/Common/CommandStore.h b/GeneralsMD/Code/GameEngine/Include/Common/CommandStore.h
 index 8823da01..0957c274 100644
 --- a/GeneralsMD/Code/GameEngine/Include/Common/CommandStore.h
@@ -1851,6 +1864,51 @@ index a0ed549d..f710b99f 100644
  #endif
  
  	// Everything in TheOptionCatalog, in one pass, and last: a row is allowed to overwrite what the
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/System/ArchiveFileSystem.cpp b/GeneralsMD/Code/GameEngine/Source/Common/System/ArchiveFileSystem.cpp
+index e8a77a4b..c1a88f58 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/System/ArchiveFileSystem.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/System/ArchiveFileSystem.cpp
+@@ -177,7 +177,7 @@ void ArchiveFileSystem::mountOverRetail(ArchiveFile *archiveFile, const AsciiStr
+ 			m_retailModels[model] = getArchiveFilenameForFile(model);		// the first Reforged holder's view is retail's
+ 		}
+ 	}
+-	loadIntoDirectoryTree(archiveFile, archiveFilename, TRUE);
++	loadIntoDirectoryTree(archiveFile, archiveFilename, TRUE, TRUE);
+ 	m_archiveFileMap[archiveFilename] = archiveFile;
+ }
+ 
+@@ -196,7 +196,7 @@ File * ArchiveFileSystem::openRetailFile(const AsciiString& filename)
+ 	return it != m_archiveFileMap.end() ? it->second->openFile(filename.str(), File::READ) : NULL;
+ }
+ 
+-void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, const AsciiString& archiveFilename, Bool overwrite)
++void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, const AsciiString& archiveFilename, Bool overwrite, Bool keepPlayerFiles)
+ {
+ 
+ 	FilenameList filenameList;
+@@ -232,7 +232,21 @@ void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, co
+ 		}
+ 
+ 		// token is the filename, and dirInfo is the directory that this file is in.
+-		if (dirInfo->m_files.find(token) == dirInfo->m_files.end() || overwrite) {
++		/* Player archives keep their files against the Reforged mount (1.30.19): a mod the
++			player dropped in announces itself by the load-first "00" prefix its author gave it
++			(ControlBar Pro ships as 00CB_340_*.big), and on Windows that name is what makes it
++			win.  The mount still takes everything else, exactly as before. */
++		Bool playerOwned = FALSE;
++		if (keepPlayerFiles)
++		{
++			ArchivedFileLocationMap::iterator held = dirInfo->m_files.find(token);
++			if (held != dirInfo->m_files.end())
++			{
++				const char *holder = archiveBaseName(held->second);
++				playerOwned = holder != NULL && holder[0] == '0' && holder[1] == '0';
++			}
++		}
++		if (!playerOwned && (dirInfo->m_files.find(token) == dirInfo->m_files.end() || overwrite)) {
+ 			AsciiString path2;
+ 			path2 = debugpath;
+ 			path2.concat(token);
 diff --git a/GeneralsMD/Code/GameEngine/Source/Common/System/CommandStore.cpp b/GeneralsMD/Code/GameEngine/Source/Common/System/CommandStore.cpp
 index ca84995b..ca140c0b 100644
 --- a/GeneralsMD/Code/GameEngine/Source/Common/System/CommandStore.cpp
@@ -3679,6 +3737,46 @@ index 00000000..45be2574
 +
 +	return MSG_IGNORED;
 +}
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
+index 9561946e..e0c1d545 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
+@@ -411,6 +411,26 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
+ 	UnsignedInt IP = TheGlobalData->m_defaultIP;
+ 	IPEnumeration IPs;
+ 
++	/* The saved default comes from Options.ini and may name an address this phone no longer has
++		(a previous router, a hotspot, an old DHCP lease).  Binding and announcing a stale address
++		is exactly how a lobby ends up invisible to its peers and how joins time out, so trust the
++		saved value only while the machine still owns it; otherwise fall through to the first
++		enumerated address (Wi-Fi first; see IPEnumeration) and adopt it as the new default. */
++	if (IP)
++	{
++		Bool savedStillOwned = FALSE;
++		for (EnumeratedIP *scan = IPs.getAddresses(); scan; scan = scan->getNext())
++		{
++			if (scan->getIP() == IP)
++			{
++				savedStillOwned = TRUE;
++				break;
++			}
++		}
++		if (!savedStillOwned)
++			IP = 0;
++	}
++
+ 	if (!IP)
+ 	{
+ 		EnumeratedIP *IPlist = IPs.getAddresses();
+@@ -430,6 +450,8 @@ void LanLobbyMenuInit( WindowLayout *layout, void *userData )
+ 		//str.format(L"Local IP chosen: %hs", IPlist->getIPstring().str());
+ 		//GadgetListBoxAddEntryText(listboxChatWindow, str, chatSystemColor, -1, 0);
+ 		IP = IPlist->getIP();
++		if (IP)
++			TheWritableGlobalData->m_defaultIP = IP;
+ 	}
+ 	else
+ 	{
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
 index 520609a6..b735c734 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
@@ -3732,10 +3830,10 @@ index 520609a6..b735c734 100644
  	Int wanted = -1;
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
 new file mode 100644
-index 00000000..d9e4a730
+index 00000000..6b99c4a6
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
-@@ -0,0 +1,899 @@
+@@ -0,0 +1,909 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -4214,6 +4312,16 @@ index 00000000..d9e4a730
 +			}
 +			GXUiScale::Transform &t = p.transform;
 +			t.active = fabsf( axisK[ 0 ] - 1.0f ) > 0.001f || fabsf( axisK[ 1 ] - 1.0f ) > 0.001f || fabsf( axisAdd[ 0 ] ) > 0.0005f || fabsf( axisAdd[ 1 ] ) > 0.0005f;
++			/* (1.30.19 diagnostic) The general's-powers shortcut bar overflows onto the sidebar's
++				star tab at UI scale 120 (owner photo, 2026-11-24).  Its fit is computed from its
++				own box alone, so print the design box and the fitted transform whenever one of
++				these layouts is analysed: the next round clamps it against the control bar's
++				own transformed span with these numbers in hand, instead of guessing at a
++				committee-tuned layout. */
++			if( strstr( baseName( layoutFile ), "GenPowersShortcutBar" ) != NULL )
++				fprintf( stderr, "GXUiScale: %s design box x[%.3f,%.3f] y[%.3f,%.3f] -> kx %.3f addX %.3f ky %.3f addY %.3f (right edge %.3f)\n",
++					baseName( layoutFile ), box[ 0 ][ 0 ], box[ 0 ][ 1 ], box[ 1 ][ 0 ], box[ 1 ][ 1 ],
++					axisK[ 0 ], axisAdd[ 0 ], axisK[ 1 ], axisAdd[ 1 ], box[ 0 ][ 1 ] * axisK[ 0 ] + axisAdd[ 0 ] );
 +			t.kx = axisK[ 0 ];
 +			t.ky = axisK[ 1 ];
 +			t.addX = axisAdd[ 0 ];
@@ -5593,6 +5701,59 @@ index 1365fad6..21287b8f 100644
  	m_militarySubtitle->incrementOnFrame = currLogicFrame + (Int)(((Real)LOGICFRAMES_PER_SECOND * TheGlobalLanguageData->m_militaryCaptionDelayMS)/1000.0f);
  	m_militarySubtitle->fadeStep = 0;
  	m_militarySubtitle->index = 0;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/IPEnumeration.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/IPEnumeration.cpp
+index 237d53d0..7b78e99f 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/IPEnumeration.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/IPEnumeration.cpp
+@@ -30,6 +30,7 @@
+ #if !defined(_WIN32)
+ #include <ifaddrs.h>
+ #include <net/if.h>
++#include <string.h>
+ #include <vector>
+ 
+ /* The machine's IPv4 addresses, off Windows.  Windows asks the resolver for its own host name, which
+@@ -47,7 +48,12 @@ static void getInterfaceAddresses( std::vector<in_addr> &addresses )
+ 		return;
+ 	}
+ 
+-	std::vector<in_addr> loopback;
++	/* Order matters: the lobby takes the first address when the saved default is stale, and a
++		phone routinely offers several interfaces at once (Wi-Fi plus a cellular data address that
++		no router peer can reach).  Wi-Fi interfaces therefore come first, other interfaces next,
++		and cellular interfaces last, so the default pick is the address LAN peers can actually
++		reach; the menu still lists every address for a manual choice. */
++	std::vector<in_addr> wifi, other, cellular, loopback;
+ 	for (struct ifaddrs *ifa = interfaces; ifa; ifa = ifa->ifa_next)
+ 	{
+ 		if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET || !(ifa->ifa_flags & IFF_UP))
+@@ -55,12 +61,25 @@ static void getInterfaceAddresses( std::vector<in_addr> &addresses )
+ 
+ 		const in_addr address = ((const struct sockaddr_in *)ifa->ifa_addr)->sin_addr;
+ 		if (ifa->ifa_flags & IFF_LOOPBACK)
++		{
+ 			loopback.push_back(address);
++			continue;
++		}
++		const char *name = ifa->ifa_name ? ifa->ifa_name : "";
++		if (strncmp(name, "wlan", 4) == 0 || strncmp(name, "ap", 2) == 0 || strstr(name, "wlan") != NULL)
++			wifi.push_back(address);
++		else if (strncmp(name, "rmnet", 5) == 0 || strncmp(name, "ccmni", 5) == 0
++			|| strncmp(name, "pdp", 3) == 0 || strncmp(name, "wwan", 4) == 0)
++			cellular.push_back(address);
+ 		else
+-			addresses.push_back(address);
++			other.push_back(address);
+ 	}
+ 	freeifaddrs(interfaces);
+ 
++	addresses.insert(addresses.end(), wifi.begin(), wifi.end());
++	addresses.insert(addresses.end(), other.begin(), other.end());
++	addresses.insert(addresses.end(), cellular.begin(), cellular.end());
++
+ 	if (addresses.empty())
+ 		addresses = loopback;
+ }
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp
 index f2b93357..b33dcd47 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp
@@ -6003,7 +6164,7 @@ index 00000000..8b0e0880
 +
 +void W3DRegisterTouchButtonImages();
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
-index 70256f7b..a379b303 100644
+index 70256f7b..9afa8f63 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
 @@ -29,6 +29,7 @@
@@ -6081,6 +6242,14 @@ index 70256f7b..a379b303 100644
  	std::vector<uint8_t> presented;
  	const unsigned int width = Gpu->Width(), height = Gpu->Height();
  	if (!Gpu->Read_Back(Gpu->Front_Copy(), width, height, presented)) {
+@@ -508,6 +542,7 @@ RenderResult PosixDevice9::CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS *, ID
+ 
+ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
+ {
++	fprintf(stderr, "[settings] PosixDevice9::Reset -- the device is being rebuilt\n");
+ 	if (parameters == NULL || parameters->BackBufferWidth == 0 || parameters->BackBufferHeight == 0) {
+ 		return D3DERR_INVALIDCALL;
+ 	}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
 index f51a522c..8dedf68d 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
@@ -6104,7 +6273,7 @@ index f51a522c..8dedf68d 100644
  	bool Read_Sun_Shadow(std::vector<float> &depth);
  	// Render-only explicit metadata: never infers .wak ownership from texture names.
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
-index 9a6ef7ad..93e82795 100644
+index 9a6ef7ad..815024e6 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
 @@ -28,6 +28,8 @@
@@ -6145,7 +6314,53 @@ index 9a6ef7ad..93e82795 100644
  	colour_of(RenderStates[D3DRS_AMBIENT], vertex.GlobalAmbient);
  
  	// Fog start, end and density are floats carried in DWORD states.
-@@ -965,6 +982,27 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+@@ -640,16 +657,33 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
+ 	PosixVertexBuffer9 *vertex_buffer, unsigned int stride)
+ {
+ 	static const char *trace = getenv("ZH_GPU_TRACE");
+-	if (trace == NULL || Textures[0] == NULL || Textures[0]->GetType() != D3DRTYPE_TEXTURE) {
++	/* (1.30.19) The infantry-skin investigation: with no ZH_GPU_TRACE set, still trace the
++		first draws whose stage-0 texture is a small unit page (<= 256 px), once per distinct
++		program pair and texture -- the class the flame-skinned infantry belong to.  Bounded by
++		the seen-set below (24 entries in this mode), silent afterwards, and ZH_GPU_TRACE=off
++		silences it entirely. */
++	static const bool skin_watch = trace == NULL;
++	if (trace != NULL && strcmp(trace, "off") == 0) {
++		return;
++	}
++	if (Textures[0] == NULL || Textures[0]->GetType() != D3DRTYPE_TEXTURE) {
+ 		return;
+ 	}
++	if (skin_watch) {
++		D3DSURFACE_DESC desc;
++		static_cast<IDirect3DTexture9 *>(Textures[0])->GetLevelDesc(0, &desc);
++		if (desc.Width > 256 || desc.Height > 256) {
++			return;
++		}
++		trace = "skinwatch";
++	}
+ 	if (strcmp(trace, "alphatest") == 0) {
+ 		// Every alpha-tested draw: the trees, the foliage, the cut-out models.
+ 		if (RenderStates[D3DRS_ALPHATESTENABLE] == 0) {
+ 			return;
+ 		}
+ 	}
+-	else {
++	else if (!skin_watch) {
+ 		unsigned int width = 0, height = 0;
+ 		if (sscanf(trace, "%ux%u", &width, &height) != 2) {
+ 			return;
+@@ -661,6 +695,9 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
+ 		}
+ 	}
+ 	static std::set<std::string> seen;
++	if (skin_watch && seen.size() > 24) {
++		return;
++	}
+ 	char texture_name[32];
+ 	snprintf(texture_name, sizeof(texture_name), "%p", (void *)Textures[0]);
+ 	if (!seen.insert(programs + " " + texture_name).second || seen.size() > 64) {
+@@ -965,6 +1002,27 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
  	combiner.DrawEffect = SunActive ? SunCasterEffect : DRAW_EFFECT_NONE;
  	combiner.SmokeGlow = SmokeGlow && vertex_engine == ENGINE_SHADER_NONE && pixel_engine == ENGINE_SHADER_NONE
  		&& !RenderStates[D3DRS_LIGHTING] && (FVF & D3DFVF_NORMAL) && !(FVF & D3DFVF_XYZRHW);
@@ -6173,7 +6388,7 @@ index 9a6ef7ad..93e82795 100644
  	if (vertex_engine == ENGINE_SHADER_NONE && !Build_Vertex_Description(vertex, &refusal)) {
  		Refuse_Draw(refusal);
  		return D3D_OK;
-@@ -1049,6 +1087,21 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+@@ -1049,6 +1107,21 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
  		Refuse_Draw("uniform blocks without an explicit draw binding");
  		return D3D_OK;
  	}
@@ -6195,7 +6410,7 @@ index 9a6ef7ad..93e82795 100644
  	// Every pass has the frame's depth-stencil, so every pipeline has its format; a draw with no depth
  	// surface bound has D3D9's answer instead, depth and stencil off.
  	const RenderUInt32 *states = RenderStates;
-@@ -1078,9 +1131,20 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+@@ -1078,9 +1151,20 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
  		water_states[D3DRS_DESTBLEND] = D3DBLEND_INVSRCALPHA;
  		states = water_states;
  	}
@@ -6217,7 +6432,7 @@ index 9a6ef7ad..93e82795 100644
  		Refuse_Draw("the pipeline: " + refusal);
  		return D3D_OK;
  	}
-@@ -1090,13 +1154,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+@@ -1090,13 +1174,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
  	draw.Pipeline = Pipelines->Pipeline(key, combiner.ShadowReceiving && pixel_engine == ENGINE_SHADER_NONE);
  	if (!draw.Pipeline && retry_without_sun("pipeline refused")) {
  		if (Sdl_Pipeline_Key(states, call.Type, vertex_program.Shader, pixel_program->Shader, FVF,
@@ -6233,7 +6448,7 @@ index 9a6ef7ad..93e82795 100644
  			draw.Pipeline=Pipelines->Pipeline(key);
  	}
  	phases.Mark("pipeline");
-@@ -1508,7 +1572,19 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+@@ -1508,7 +1592,19 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
  	phases.Mark("constants");
  	Gpu->Set_Target(target);
  	draw.StencilReference = RenderStates[D3DRS_STENCILREF] & 0xFF;
@@ -6640,7 +6855,7 @@ index 01deca55..18c3ac7d 100644
  }
  
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index 9a804e2f..4fc13039 100644
+index 9a804e2f..9617f462 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 @@ -20,6 +20,10 @@
@@ -6874,7 +7089,7 @@ index 9a804e2f..4fc13039 100644
  bool Sdl_Gamma_Is_Identity(const uint16_t (*ramp)[256])
  {
  	if (ramp == NULL) {
-@@ -112,1159 +300,6386 @@ unsigned int SdlGpuFrame::Depth_Usage() const
+@@ -112,1159 +300,6401 @@ unsigned int SdlGpuFrame::Depth_Usage() const
  		| (DepthSampleable ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0);
  }
  
@@ -9324,7 +9539,13 @@ index 9a804e2f..4fc13039 100644
 +bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution)
 +{
 +	if (!std::isfinite(time)) return false;
-+	const auto requested = WaterFftSpectrum::ForResolution(resolution);
++	/* Light translation for phones (1.30.19): the FFT field is the modern water's cost
++		centre (34 passes over float surfaces, submitted with a mid-frame flush).  On the
++		reduced tier a 128 field carries the same waves a phone panel can show, so the
++		request is capped there whatever the catalog asks; the full tier keeps its 256. */
++	auto requested = WaterFftSpectrum::ForResolution(resolution);
++	if (PostTierState == SdlPostTier::TIER_REDUCED && requested.resolution > 128)
++		requested = WaterFftSpectrum::ForResolution(128);
 +	if (OceanRequestedResolution != requested.resolution) {
 +		OceanFailedResolution = 0;
 +		OceanRequestedResolution = requested.resolution;
@@ -9335,6 +9556,15 @@ index 9a804e2f..4fc13039 100644
 +		&& OceanFailedResolution != requested.resolution);
 +	if (OceanFailed && !Ocean && OceanFailedResolution == requested.resolution) return false;
 +	if (!rebuild && OceanReady && time == OceanTime) return true;
++	/* Half-rate field (1.30.19): at 256 the spectrum + butterfly + mip chain runs every
++		frame for a surface whose waves evolve over seconds.  Refreshing it every second
++		frame halves the pass count and, with it, the mid-frame flushes that hitch the
++		weak GPUs; the draw keeps sampling the previous field, whose phase step of one
++		extra frame is not visible on a moving sea. */
++	if (!rebuild && OceanReady && requested.resolution >= 256) {
++		static unsigned s_oceanCalls = 0;
++		if ((++s_oceanCalls & 1) == 0) return true;
++	}
 +	// Submit older readers before replacing resources. Keep a working field on allocation failure.
 +	if ((!Commands.empty() || !Uploads.empty()) && !Flush()) return false;
 +	OceanResources *previous = rebuild ? Ocean : NULL;
@@ -9812,10 +10042,24 @@ index 9a804e2f..4fc13039 100644
 +}
 +
 +bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
-+{
+ {
+-	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
+-		if (WaterSnapshots[i].Colour) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Colour);
+-		if (WaterSnapshots[i].Depth) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Depth);
 +	if (!SerializeSubmits) {
 +		return SDL_SubmitGPUCommandBuffer(commands);
-+	}
+ 	}
+-	WaterSnapshots.clear();
+-	for (size_t i = 0; i < ScratchDepths.size(); ++i) SDL_ReleaseGPUTexture(GpuDevice, ScratchDepths[i].Texture);
+-	ScratchDepths.clear();
+-	if (BackBuffer != NULL) SDL_ReleaseGPUTexture(GpuDevice, BackBuffer);
+-	if (DepthStencil != NULL) SDL_ReleaseGPUTexture(GpuDevice, DepthStencil);
+-	if (FrontCopy != NULL) SDL_ReleaseGPUTexture(GpuDevice, FrontCopy);
+-	if (DisplayTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, DisplayTexture);
+-	BackBuffer = NULL;
+-	DepthStencil = NULL;
+-	FrontCopy = NULL;
+-	DisplayTexture = NULL;		// made again at the new size by the next offscreen Present
 +	SDL_GPUFence * fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
 +	if (fence == NULL) {
 +		return false;
@@ -9829,16 +10073,34 @@ index 9a804e2f..4fc13039 100644
 +	FenceBucketMs[TimingBucket] += waited_ms;
 +	SDL_ReleaseGPUFence(GpuDevice, fence);
 +	return waited;
-+}
-+
+ }
+ 
+-// Private native float targets bypass the legacy BGRA texture mirror. The field is independent of
+-// window dimensions: resizing scene targets keeps both its seed and paused frame unchanged.
+-struct SdlGpuFrame::OceanResources
 +void SdlGpuFrame::Set_Offscreen_Presents(unsigned int hz)
-+{
+ {
+-	WaterFftSpectrum::Configuration Configuration = WaterFftSpectrum::ForResolution(WaterFftSpectrum::Resolution);
+-	SDL_GPUTexture *Initial[3]={}, *Ping[2][6]={}, *Maps[6]={}, *Butterfly=NULL;
+-	SDL_GPUShader *Vertex=NULL, *Pixels[4]={};
+-	SDL_GPUGraphicsPipeline *Pipelines[4]={};
+-	SDL_GPUSampler *Point=NULL,*Linear=NULL;
 +	OffscreenPresents = true;
 +	// 1 to 1000 a second; anything else (ZH_OFFSCREEN_HZ=-1 reads as 4294967295) is unpaced, never a
 +	// period of zero.
 +	OffscreenHz = hz <= 1000 ? hz : 0;
 +}
-+
+ 
+-	bool Pass(SDL_GPUCommandBuffer *commands,unsigned int which,SDL_GPUTexture **destination,
+-		SDL_GPUTexture **source,unsigned int count,const float *parameters)
+-	{
+-		SDL_GPUColorTargetInfo targets[6]={};
+-		for(unsigned i=0;i<6;++i) {
+-			targets[i].texture=destination[i];targets[i].load_op=SDL_GPU_LOADOP_DONT_CARE;
+-			targets[i].store_op=SDL_GPU_STOREOP_STORE;
+-			// No cycling: all prior reads were submitted first and must see their old field. SDL
+-			// orders the attachment/sampler transitions on this queue without a CPU wait/readback.
+-			for(unsigned j=0;j<count;++j) if(source[j]==destination[i]) return false;
 +// -offscreen's submit: a fence for this frame, a wait for the one two frames back, then the pacer.
 +bool SdlGpuFrame::Submit_Offscreen(SDL_GPUCommandBuffer * commands)
 +{
@@ -9864,7 +10126,19 @@ index 9a804e2f..4fc13039 100644
 +		const Uint64 now = SDL_GetTicksNS();
 +		if (NextTickNs == 0) {
 +			NextTickNs = now;
-+		}
+ 		}
+-		SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(commands,targets,6,NULL);
+-		if(!pass) return false;
+-		SDL_BindGPUGraphicsPipeline(pass,Pipelines[which]);
+-		SDL_GPUTextureSamplerBinding bindings[7]={};
+-		for(unsigned i=0;i<count;++i) {bindings[i].texture=source[i];bindings[i].sampler=Point;}
+-		SDL_BindGPUFragmentSamplers(pass,0,bindings,count);
+-		const unsigned side=which==3?Configuration.resolution>>unsigned(parameters[2]):Configuration.resolution;
+-		const SDL_GPUViewport viewport={0,0,float(side),float(side),0,1};
+-		SDL_SetGPUViewport(pass,&viewport);
+-		SDL_PushGPUFragmentUniformData(commands,0,parameters,8*sizeof(float));
+-		SDL_DrawGPUPrimitives(pass,3,1,0,0);
+-		SDL_EndGPURenderPass(pass);
 +		NextTickNs += period;
 +		if (NextTickNs < now) {
 +			NextTickNs += ((now - NextTickNs) / period + 1) * period;
@@ -9878,10 +10152,7 @@ index 9a804e2f..4fc13039 100644
 +void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int & flushes, double & acquire_ms,
 +	double & offscreen_ms, unsigned int & not_visible, unsigned int & not_shown,
 +	double & scene_ms, double & bloom_ms, double & composite_ms, double & present_ms)
- {
--	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
--		if (WaterSnapshots[i].Colour) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Colour);
--		if (WaterSnapshots[i].Depth) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Depth);
++{
 +	flush_ms = FlushMs;
 +	fence_ms = FenceMs;
 +	flushes = Flushes;
@@ -9907,18 +10178,7 @@ index 9a804e2f..4fc13039 100644
 +{
 +	if (GammaPipeline != NULL && GammaPipelineFormat == format) {
 +		return GammaPipeline;
- 	}
--	WaterSnapshots.clear();
--	for (size_t i = 0; i < ScratchDepths.size(); ++i) SDL_ReleaseGPUTexture(GpuDevice, ScratchDepths[i].Texture);
--	ScratchDepths.clear();
--	if (BackBuffer != NULL) SDL_ReleaseGPUTexture(GpuDevice, BackBuffer);
--	if (DepthStencil != NULL) SDL_ReleaseGPUTexture(GpuDevice, DepthStencil);
--	if (FrontCopy != NULL) SDL_ReleaseGPUTexture(GpuDevice, FrontCopy);
--	if (DisplayTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, DisplayTexture);
--	BackBuffer = NULL;
--	DepthStencil = NULL;
--	FrontCopy = NULL;
--	DisplayTexture = NULL;		// made again at the new size by the next offscreen Present
++	}
 +	std::string log;
 +	if (GammaVertex == NULL) {
 +		std::vector<unsigned char> spirv;
@@ -10045,8 +10305,9 @@ index 9a804e2f..4fc13039 100644
 +		blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
 +		blit.filter = SDL_GPU_FILTER_LINEAR;
 +		SDL_BlitGPUTexture(commands, &blit);
-+		return true;
-+	}
+ 		return true;
+ 	}
+-};
 +	SDL_GPUGraphicsPipeline * pipeline = Gamma_Pipeline(format);
 +	if (pipeline == NULL || !Upload_Ramp(commands, ramp)) {
 +		return false;
@@ -10071,10 +10332,21 @@ index 9a804e2f..4fc13039 100644
 +	SDL_EndGPURenderPass(pass);
 +	return true;
 +}
-+
+ 
+-// SDL's native Vulkan mip generator uses linear blits, whose format capabilities are not
+-// covered by SDL_GPUTextureSupportsFormat. An explicit four-texel average only needs the
+-// same float sampler/colour/copy capabilities as the FFT itself. Existing ping targets are
+-// scratch; never sample a texture attached for writing, even at a different mip level.
+-static std::string Ocean_Mip_Hlsl()
 +// The back buffer into the front copy, after the batch and before the picture goes out.
 +bool SdlGpuFrame::Copy_To_Front(SDL_GPUCommandBuffer * commands)
-+{
+ {
+-	std::string source=WaterFftSpectrum::Resources(6);
+-	source+="Result main(float4 position:SV_Position) { int2 p=int2(position.xy)*2; int level=(int)Parameters.z-1; Result result;\n";
+-	for(unsigned i=0;i<6;++i) {
+-		const std::string s=std::to_string(i);
+-		source+="result.v"+s+"=(T"+s+".Load(int3(p,level))+T"+s+".Load(int3(p+int2(1,0),level))+T"+s+
+-			".Load(int3(p+int2(0,1),level))+T"+s+".Load(int3(p+int2(1,1),level)))*0.25;\n";
 +	SDL_GPUBlitInfo blit;
 +	SDL_zero(blit);
 +	blit.source.texture = BackBuffer;
@@ -10087,67 +10359,20 @@ index 9a804e2f..4fc13039 100644
 +	blit.filter = SDL_GPU_FILTER_NEAREST;
 +	SDL_BlitGPUTexture(commands, &blit);
 +	return true;
- }
- 
--// Private native float targets bypass the legacy BGRA texture mirror. The field is independent of
--// window dimensions: resizing scene targets keeps both its seed and paused frame unchanged.
--struct SdlGpuFrame::OceanResources
++}
++
 +// (v1.26 P2) Capture-on-demand: the copy Present used to make every frame, made
 +// only when a reader actually asks for the front buffer.
 +bool SdlGpuFrame::Capture_Front_Now()
- {
--	WaterFftSpectrum::Configuration Configuration = WaterFftSpectrum::ForResolution(WaterFftSpectrum::Resolution);
--	SDL_GPUTexture *Initial[3]={}, *Ping[2][6]={}, *Maps[6]={}, *Butterfly=NULL;
--	SDL_GPUShader *Vertex=NULL, *Pixels[4]={};
--	SDL_GPUGraphicsPipeline *Pipelines[4]={};
--	SDL_GPUSampler *Point=NULL,*Linear=NULL;
--
--	bool Pass(SDL_GPUCommandBuffer *commands,unsigned int which,SDL_GPUTexture **destination,
--		SDL_GPUTexture **source,unsigned int count,const float *parameters)
--	{
--		SDL_GPUColorTargetInfo targets[6]={};
--		for(unsigned i=0;i<6;++i) {
--			targets[i].texture=destination[i];targets[i].load_op=SDL_GPU_LOADOP_DONT_CARE;
--			targets[i].store_op=SDL_GPU_STOREOP_STORE;
--			// No cycling: all prior reads were submitted first and must see their old field. SDL
--			// orders the attachment/sampler transitions on this queue without a CPU wait/readback.
--			for(unsigned j=0;j<count;++j) if(source[j]==destination[i]) return false;
--		}
--		SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(commands,targets,6,NULL);
--		if(!pass) return false;
--		SDL_BindGPUGraphicsPipeline(pass,Pipelines[which]);
--		SDL_GPUTextureSamplerBinding bindings[7]={};
--		for(unsigned i=0;i<count;++i) {bindings[i].texture=source[i];bindings[i].sampler=Point;}
--		SDL_BindGPUFragmentSamplers(pass,0,bindings,count);
--		const unsigned side=which==3?Configuration.resolution>>unsigned(parameters[2]):Configuration.resolution;
--		const SDL_GPUViewport viewport={0,0,float(side),float(side),0,1};
--		SDL_SetGPUViewport(pass,&viewport);
--		SDL_PushGPUFragmentUniformData(commands,0,parameters,8*sizeof(float));
--		SDL_DrawGPUPrimitives(pass,3,1,0,0);
--		SDL_EndGPURenderPass(pass);
--		return true;
++{
 +	if (GpuDevice == NULL || BackBuffer == NULL || FrontCopy == NULL) {
 +		return false;
  	}
--};
--
--// SDL's native Vulkan mip generator uses linear blits, whose format capabilities are not
--// covered by SDL_GPUTextureSupportsFormat. An explicit four-texel average only needs the
--// same float sampler/colour/copy capabilities as the FFT itself. Existing ping targets are
--// scratch; never sample a texture attached for writing, even at a different mip level.
--static std::string Ocean_Mip_Hlsl()
--{
--	std::string source=WaterFftSpectrum::Resources(6);
--	source+="Result main(float4 position:SV_Position) { int2 p=int2(position.xy)*2; int level=(int)Parameters.z-1; Result result;\n";
--	for(unsigned i=0;i<6;++i) {
--		const std::string s=std::to_string(i);
--		source+="result.v"+s+"=(T"+s+".Load(int3(p,level))+T"+s+".Load(int3(p+int2(1,0),level))+T"+s+
--			".Load(int3(p+int2(0,1),level))+T"+s+".Load(int3(p+int2(1,1),level)))*0.25;\n";
+-	return source+"return result; }\n";
 +	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 +	if (commands == NULL) {
 +		return false;
- 	}
--	return source+"return result; }\n";
++	}
 +	const bool ok = Copy_To_Front(commands);
 +	if (!SDL_SubmitGPUCommandBuffer(commands)) {
 +		return false;
@@ -14745,7 +14970,7 @@ index 884abe57..1fe60d94 100644
  	uint32_t StreamBufferSize;
  	struct SDL_GPUTransferBuffer * Transfer;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
-index 2c0872e5..a2e1afc4 100644
+index 2c0872e5..77e52ecf 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
 @@ -117,6 +117,9 @@ void SdlGpuFrame::Clear_Rect(int x, int y, int width, int height, bool colour, b
@@ -14837,7 +15062,28 @@ index 2c0872e5..a2e1afc4 100644
  }
  
  // A pass over the target with these load operations.
-@@ -369,10 +396,23 @@ bool SdlGpuFrame::Begin_Pass(SDL_GPUCommandBuffer * commands, const SdlTarget &
+@@ -362,6 +389,20 @@ bool SdlGpuFrame::Begin_Pass(SDL_GPUCommandBuffer * commands, const SdlTarget &
+ 	depth.stencil_load_op = !has_stencil ? SDL_GPU_LOADOP_DONT_CARE
+ 		: clear_stencil ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+ 	depth.stencil_store_op = has_stencil ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
++	/* (1.30.19) Marker-watch: the behind-building markers live or die by the scene depth's
++		stencil starting each scene at zero.  Whenever a pass opens on the scene's own
++		depth-stencil WITHOUT a stencil clear, say so (throttled): a scene that begins on
++		stale stencil repaints yesterday's occlusions, which is the owner's report.  A
++		scene pass that does clear is the healthy case and stays silent. */
++	if (has_stencil && target.Depth == DepthStencil && !clear_stencil && (clear_colour || clear_depth)) {
++		static Uint64 s_last_ms = 0;
++		const Uint64 now_ms = SDL_GetTicks();
++		if (now_ms - s_last_ms >= 1000) {
++			s_last_ms = now_ms;
++			fprintf(stderr, "marker-watch: a pass opened on the scene depth without a stencil clear (colour %s, depth %s)\n",
++				clear_colour ? "clear" : "load", clear_depth ? "clear" : "load");
++		}
++	}
+ 	*pass = SDL_BeginGPURenderPass(commands, target.Colour ? &colour : NULL, target.Colour ? 1 : 0,
+ 		target.Depth ? &depth : NULL);
+ 	return *pass != NULL;
+@@ -369,10 +410,23 @@ bool SdlGpuFrame::Begin_Pass(SDL_GPUCommandBuffer * commands, const SdlTarget &
  
  SdlTarget SdlGpuFrame::Back_Buffer_Target() const
  {
@@ -14862,7 +15108,7 @@ index 2c0872e5..a2e1afc4 100644
  unsigned int SdlGpuFrame::Target_Depth_Format(const SdlTarget &target) const
  {
  	return target.Depth ? (target.DepthFormat ? target.DepthFormat : DepthFormat) : 0;
-@@ -389,7 +429,8 @@ uint32_t SdlGpuFrame::Target_Index()
+@@ -389,7 +443,8 @@ uint32_t SdlGpuFrame::Target_Index()
  	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
  	for (size_t i = Targets.size(); i-- > 0; ) {
  		if (Targets[i].Colour == target.Colour && Targets[i].Depth == target.Depth
@@ -14872,7 +15118,7 @@ index 2c0872e5..a2e1afc4 100644
  			return (uint32_t)i;
  		}
  	}
-@@ -428,6 +469,9 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
+@@ -428,6 +483,9 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
  	const int32_t destination_rect[4], bool linear)
  {
  	Invalidate_Water_Snapshots(destination, NULL);
@@ -14882,7 +15128,7 @@ index 2c0872e5..a2e1afc4 100644
  	Command command;
  	memset(&command, 0, sizeof(command));
  	command.IsBlit = true;
-@@ -444,7 +488,7 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
+@@ -444,7 +502,7 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
  // blit, a whole-target clear, a change of target, or the end.  A clear that no draw on its target
  // follows gets a pass of its own.  Every pass has a depth-stencil: a pipeline's depth format is always
  // the frame's, and a draw with no depth surface bound has its depth state off instead.
@@ -14891,7 +15137,7 @@ index 2c0872e5..a2e1afc4 100644
  {
  	SDL_GPURenderPass * pass = NULL;
  	uint32_t pass_target = 0;
-@@ -460,19 +504,24 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+@@ -460,19 +518,24 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
  	uint32_t pushed_water_pixel[SdlRecordedDraw::WATER_PIXEL_BLOCKS];
  	memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
  
@@ -14923,7 +15169,7 @@ index 2c0872e5..a2e1afc4 100644
  			if (!Begin_Pass(commands, Targets[pending_target], clear_colour, clear_depth, clear_stencil, argb, z,
  				stencil_value, &pass)) {
  				return false;
-@@ -481,7 +530,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+@@ -481,7 +544,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
  			pass = NULL;
  			pending = clear_colour = clear_depth = clear_stencil = false;
  		}
@@ -14932,7 +15178,7 @@ index 2c0872e5..a2e1afc4 100644
  			break;
  		}
  		if (command->IsDepthSnapshot) {
-@@ -489,6 +538,108 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+@@ -489,6 +552,108 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
  				(unsigned int)command->Rect[2], (unsigned int)command->Rect[3])) return false;
  			continue;
  		}
@@ -15041,7 +15287,7 @@ index 2c0872e5..a2e1afc4 100644
  		if (command->IsBlit) {
  			SDL_GPUBlitInfo blit;
  			SDL_zero(blit);
-@@ -527,7 +678,8 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+@@ -527,7 +692,8 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
  
  		if (Commands[i].IsRect) {
  			const Command & clear = Commands[i];
@@ -15051,7 +15297,7 @@ index 2c0872e5..a2e1afc4 100644
  			if (pipeline == NULL) {
  				continue;
  			}
-@@ -567,10 +719,9 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+@@ -567,10 +733,9 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
  		if (last == NULL || last->StencilReference != draw.StencilReference) {
  			SDL_SetGPUStencilReference(pass, (Uint8)draw.StencilReference);
  		}
@@ -16435,7 +16681,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..c3b68ff6 100644
+index fcca0bb1..7acbb2e9 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16484,7 +16730,7 @@ index fcca0bb1..c3b68ff6 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.18 features: d1-merge %s, adpf %s, render-scale %s, stencil gate asks live depth (shadows + behind-building markers), astc runtime-probe (SdlResourceMirrors line)\n",
++		DEBUG_LOG(( "[bundle] 1.30.19 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, watches: marker/skinwatch/settings/genpowers\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -19592,7 +19838,7 @@ index 00000000..5b4017b6
 +	return m_queued;
 +}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
-index 1a7bd439..b2bbbe95 100644
+index 1a7bd439..a7758b25 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
 @@ -60,6 +60,7 @@
@@ -19628,7 +19874,37 @@ index 1a7bd439..b2bbbe95 100644
  #ifdef _INTERNAL
  // for occasional debugging...
  //#pragma optimize("", off)
-@@ -4333,8 +4345,19 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4323,6 +4335,29 @@ static void wholeMapSunBox( const Vector3 &toSun, Vector3 *focus, Real *halfWidt
+ 		more than one view.  SHADOW-MAP-PLAN.md phase 1. */
+ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+ {
++#if defined(__linux__)
++	/* Full-tier relief (1.30.19): a 2048+ sun capture is a second scene render, and on a phone
++		it is the full tier's largest single pass.  Expensive captures therefore refresh every
++		second frame and the receivers keep sampling the previous map (map and matrix stay a
++		consistent pair; the capture box carries margin, so one frame of camera travel costs
++		nothing visible).  Cheap captures (1024 and below) and the freecam whole-map stay at
++		every frame.  Static state is this manager's frame parity, reset whenever a capture is
++		missed so a disabled or empty frame never leaves a stale map armed. */
++	{
++		static UnsignedInt s_captureCalls = 0;
++		static Bool s_lastCaptured = FALSE;
++		const UnsignedInt qualityTexels = (SHADOW_MAP_TEXELS / 2) << TheGlobalData->m_shadowQuality;
++		const Bool expensive = qualityTexels >= 2048
++			&& !(TheTacticalView != NULL && TheTacticalView->isFreeCamera());
++		++s_captureCalls;
++		if (expensive && s_lastCaptured && (s_captureCalls & 1) == 0)
++			return;	// sample last frame's map for one more frame
++		if (!TheGlobalData->m_shadowMap || m_shadowList == NULL && !TheGlobalData->m_volumetricSmokeShadows)
++			s_lastCaptured = FALSE;
++		else
++			s_lastCaptured = TRUE;
++	}
++#endif
+ 	// A failed, disabled or empty pass must not expose the previous view's shadow.
+ 	SunShadow::Clear(DX8Wrapper::_Get_D3D_Device());
+ #if defined(__linux__)
+@@ -4333,8 +4368,19 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  	// Trees historically cast under either shadow option. Smoke has its own option;
  	// it may keep an otherwise empty depth capture alive without enabling geometry.
  #if defined(__linux__)
@@ -19650,7 +19926,7 @@ index 1a7bd439..b2bbbe95 100644
  #else
  	const Bool geometryShadows = TRUE;
  	const Bool captureShadows = m_shadowList != NULL;
-@@ -4350,7 +4373,22 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4350,7 +4396,30 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  	/* The ShadowQuality option halves or doubles the usual map: 1024, 2048 or 4096 a side.  The filter
  		 below is held in ground units against the 2048 map, so a level changes how sharp an edge is
  		 and not how wide its penumbra is. */
@@ -19670,11 +19946,19 @@ index 1a7bd439..b2bbbe95 100644
 +			chosenTexels = (UnsignedInt)forcedTexels;
 +		else if (SunShadow::WeakGpu(DX8Wrapper::_Get_D3D_Device()) && chosenTexels > 1024)
 +			chosenTexels = 1024;
++#if defined(__linux__)
++		/* Mobile cap (1.30.19): ShadowQuality's top step asks for a 4096 map -- a desktop price.
++			2048 over the same ground box reads as the same shadow on a phone panel (the filter
++			holds its penumbra in ground units), at a quarter of the capture's texel work.  An
++			explicit ZH_SHADOW_TEXELS force above still wins, for device A/B. */
++		else if (chosenTexels > 2048)
++			chosenTexels = 2048;
++#endif
 +	}
  	UnsignedInt texels = chosenTexels;
  	Bool begun = FALSE;
  	if (TheGlobalData->m_shadowMap && captureShadows && TheTacticalView != NULL)
-@@ -4519,17 +4557,31 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4519,17 +4588,31 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  	const Bool cullToFrame = toSun.Z > 0.01f && !waterMirrorReadsTheMap();
  	const SunShadowCasterCull casterCull={seen,toSun,lowestReceiver,SHADOW_MAP_CASTER_PAD,filterReach,SHADOW_MAP_OVERLAY_REACH,cullToFrame};
  
@@ -19710,7 +19994,7 @@ index 1a7bd439..b2bbbe95 100644
  	for (W3DVolumetricShadow *shadow = firstCaster; shadow; shadow = shadow->m_next)
  	{
  		RenderObjClass *robj = shadow->getRenderObject();
-@@ -4581,9 +4633,44 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+@@ -4581,9 +4664,44 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
  			sunInfo.drawEffectParameters[3] = caster->getStealthSolid();
  		}
  
@@ -19755,7 +20039,7 @@ index 1a7bd439..b2bbbe95 100644
  	// Trees have no volume-shadow entry: batched foliage and object palms used
  	// separate flattened silhouettes. Capture their actual geometry in the sun map.
  	sunInfo.drawEffect = DRAW_EFFECT_NONE;
-@@ -5218,8 +5305,16 @@ void W3DVolumetricShadowManager::reset( void )
+@@ -5218,8 +5336,16 @@ void W3DVolumetricShadowManager::reset( void )
  // ============================================================================
  W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj, Shadow::ShadowTypeInfo *shadowInfo, Drawable *draw)
  {
@@ -19773,7 +20057,7 @@ index 1a7bd439..b2bbbe95 100644
  
  	W3DShadowGeometry *sg=NULL;
  	if (!robj)
-@@ -5238,7 +5333,9 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
+@@ -5238,7 +5364,9 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
  		//try loading again
  		sg=m_W3DShadowGeometryManager->Get_Geom(name);
  		if (sg==NULL)
@@ -19783,7 +20067,7 @@ index 1a7bd439..b2bbbe95 100644
  	}
  
  	W3DVolumetricShadow *shadow = NEW W3DVolumetricShadow;	// poolify
-@@ -5282,6 +5379,7 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
+@@ -5282,6 +5410,7 @@ W3DVolumetricShadow* W3DVolumetricShadowManager::addShadow(RenderObjClass *robj,
  	// add to our shadow list through the shadow next links
  	shadow->m_next = m_shadowList;
  	m_shadowList = shadow;	
@@ -19791,7 +20075,7 @@ index 1a7bd439..b2bbbe95 100644
  	return shadow;
  }
  
-@@ -5318,6 +5416,7 @@ void W3DVolumetricShadowManager::removeShadow(W3DVolumetricShadow *shadow)
+@@ -5318,6 +5447,7 @@ void W3DVolumetricShadowManager::removeShadow(W3DVolumetricShadow *shadow)
  */
  void W3DVolumetricShadowManager::removeAllShadows(void)
  {
@@ -19800,7 +20084,7 @@ index 1a7bd439..b2bbbe95 100644
  	W3DVolumetricShadow *next_shadow=m_shadowList;
  	m_shadowList = NULL;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
-index 827031df..97945e74 100644
+index 827031df..8d7d4987 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 @@ -37,6 +37,7 @@ static void drawFramerateBar(void);
@@ -19819,8 +20103,15 @@ index 827031df..97945e74 100644
  #include "Common/GlobalData.h"
  #include "Common/Monitors.h"
  #include "Common/OptionsCatalog.h"
-@@ -874,6 +876,43 @@ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt
+@@ -872,8 +874,50 @@ static void pushDirect3D11PostChain( void )
+ //=============================================================================
+ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed )
  {
++	/* (1.30.19) Settings-apply watch: an in-game graphics change that rebuilds the device is
++		the owner's corruption suspect (white/black buttons, the end-of-game stall).  Bracket
++		every such call in the log so the next occurrence shows exactly which apply rebuilt
++		what, and what the session did afterwards. */
++	fprintf( stderr, "[settings] setDisplayMode %ux%u bitdepth %u windowed %d\n", xres, yres, bitdepth, windowed ? 1 : 0 );
  	extern Bool ApplicationIsBorderless;
  
 +#if defined(__ANDROID__)
@@ -19863,7 +20154,7 @@ index 827031df..97945e74 100644
  	// WW3D2 cannot see GlobalData, so a vsync change has to be pushed in before the reset below
  	// the way the sample count is pushed in before the device exists.  The monitor too: a fullscreen
  	// game changes that monitor's mode and nobody else's.
-@@ -1141,8 +1180,32 @@ void W3DDisplay::init( void )
+@@ -1141,8 +1185,32 @@ void W3DDisplay::init( void )
  
  	// set our default width and height and bit depth
  	/// @todo we should set this according to options read from a file
@@ -19898,7 +20189,7 @@ index 827031df..97945e74 100644
  	setBitDepth( W3D_DISPLAY_DEFAULT_BIT_DEPTH );
  
  	// Multisampling has to be known before the device exists, and WW3D2 cannot read GlobalData, so
-@@ -1351,6 +1414,12 @@ void W3DDisplay::init( void )
+@@ -1351,6 +1419,12 @@ void W3DDisplay::init( void )
  	DX8WebBrowser::Initialize();
  #endif
  
