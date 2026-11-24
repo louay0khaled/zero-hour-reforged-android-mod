@@ -78,6 +78,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      # Disk headroom (2026-11-24): runs #78 and #79 both died of "No space
+      # left on device" on stock runners -- #78 extracting the vcpkg cache,
+      # #79 compiling the frame selfcheck after a full vcpkg source rebuild.
+      # The workflow never touches the runner's preinstalled payloads below
+      # (its Android SDK lives in /opt/android-sdk, restored from its own
+      # cache), so drop them up front and print the free space as evidence.
+      - name: Free disk space (runner payloads this build never uses)
+        run: |
+          set +e
+          df -h / | tail -1
+          sudo rm -rf /usr/local/lib/android/sdk /usr/share/dotnet \
+            /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/codeql \
+            /usr/local/share/powershell /opt/microsoft
+          sudo docker image prune -af >/dev/null 2>&1
+          df -h / | tail -1
+
       - name: Checkout MYSOREZ port (pinned)
         uses: actions/checkout@v4
         with:
