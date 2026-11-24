@@ -287,7 +287,7 @@ public class RfxGameActivity extends SDLActivity {
                             && parts[0].trim().equalsIgnoreCase("GXRenderScale")) {
                         try {
                             int pct = Integer.parseInt(parts[1].trim());
-                            if (pct == 85 || pct == 75) {
+                            if (pct == 85 || pct == 75 || pct == 50) {
                                 Os.setenv("GX_RENDER_SCALE",
                                     String.valueOf(pct), true);
                             }
