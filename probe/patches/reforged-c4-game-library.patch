@@ -1553,6 +1553,20 @@ index afd06b34..3256b9f2 100644
  	virtual Real getZoomForHeight( Real heightAboveGround ) { return m_zoom; }		///< the zoom setZoomToHeight would set, without setting it
  	void setZoomToStart( Bool shellMap );																	///< the zoom a match opens at: max under StartAtMaxZoom, else START_CAMERA_HEIGHT
  	virtual void setOkToAdjustHeight( Bool val ) { m_okToAdjustHeight = val; }	///< Set this to adjust camera height
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameNetwork/LANAPI.h b/GeneralsMD/Code/GameEngine/Include/GameNetwork/LANAPI.h
+index c9bf404f..ab5eeac0 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameNetwork/LANAPI.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameNetwork/LANAPI.h
+@@ -256,6 +256,9 @@ protected:
+ 	UnsignedInt					m_expiration;						///< When should we give up on our action?
+ 	UnsignedInt					m_actionTimeout;
+ 	UnsignedInt					m_directConnectRemoteIP;///< The IP address of the game we are direct connecting to.
++	UnsignedInt					m_pendingGameIP;			///< (1.30.22) Host IP of the join in flight, for re-sends.
++	UnsignedInt					m_pendingSendIP;			///< (1.30.22) The address the pending request was sent to.
++	UnsignedInt					m_lastPendingSend;		///< (1.30.22) When the pending join/info request last went out.
+ 
+ 	// Resend timer ---------------------------------------------------------------------------
+ 	UnsignedInt					m_lastResendTime; // in ms
 diff --git a/GeneralsMD/Code/GameEngine/Include/GameNetwork/udp.h b/GeneralsMD/Code/GameEngine/Include/GameNetwork/udp.h
 index 97656bc0..19014ae3 100644
 --- a/GeneralsMD/Code/GameEngine/Include/GameNetwork/udp.h
@@ -3830,10 +3844,10 @@ index 520609a6..b735c734 100644
  	Int wanted = -1;
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
 new file mode 100644
-index 00000000..4764fb0f
+index 00000000..d90ccfad
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
-@@ -0,0 +1,922 @@
+@@ -0,0 +1,966 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -3998,7 +4012,7 @@ index 00000000..4764fb0f
 +	struct Parsing
 +	{
 +		std::vector<Int> scaled;  // per window with a rectangle, in file order: 0 keep, 1 scale, 2 move off screen,
-+		                          // 3 moved decoration, 4 wrapped slot, 5 wrapping frame
++		                          // 3 moved decoration, 4 wrapped slot, 5 wrapping frame, 6 pulled back on screen
 +		std::vector<Real> offset; // decision 3, per window: old centre x, y, new centre x, y, scale (fractions of the screen)
 +		Int next;
 +		GXUiScale::Transform transform;
@@ -4589,6 +4603,38 @@ index 00000000..4764fb0f
 +						p.offset[ i * 5 + c ] = p.offset[ from * 5 + c ];
 +				}
 +			}
++			// (1.30.22) A window the transform pushes wholly off the screen is pulled back to
++			// the edge it left by, translation only: the control bar is scaled around the
++			// bottom, so at high interface scales its design-top windows go above the screen
++			// (the general's star tab, ButtonGeneral: fitted y[-0.614,-0.464] at 170% on the
++			// owner's phone) -- invisible and untappable, with the powers bar resting where
++			// it should sit under it. Only wholly-off windows move; everything partly on
++			// screen keeps the transform exactly as computed.
++			if( t.active && strcmp( baseName( layoutFile ), "ControlBar.wnd" ) == 0 )
++			{
++				if( p.offset.size() != p.scaled.size() * 5 )
++					p.offset.assign( p.scaled.size() * 5, 0.0f );
++				for( size_t i = 0; i < rectWins.size() && i < p.scaled.size(); ++i )
++				{
++					if( p.scaled[ i ] != 1 )
++						continue;
++					const Win &w = *rectWins[ i ];
++					const Real fy0 = w.lo[ 1 ] / w.res[ 1 ] * t.ky + t.addY;
++					const Real fy1 = w.hi[ 1 ] / w.res[ 1 ] * t.ky + t.addY;
++					Real shift = 0.0f;
++					if( fy1 <= 0.0f )
++						shift = -fy0;
++					else if( fy0 >= 1.0f )
++						shift = 1.0f - fy1;
++					if( shift != 0.0f )
++					{
++						p.scaled[ i ] = 6;
++						p.offset[ i * 5 ] = shift;
++						fprintf( stderr, "GXUiScale: %s window %s fitted y[%.3f,%.3f] wholly off screen; pulled back by %.3f\n",
++							baseName( layoutFile ), w.name.c_str(), fy0, fy1, shift );
++					}
++				}
++			}
 +			Int scaledCount = 0;
 +			for( size_t i = 0; i < p.scaled.size(); ++i )
 +				scaledCount += ( p.scaled[ i ] == 1 || p.scaled[ i ] == 4 || p.scaled[ i ] == 5 ) ? 1 : 0;
@@ -4735,6 +4781,18 @@ index 00000000..4764fb0f
 +		*hiY += h;
 +		return;
 +	}
++	if( p.scaled[ index ] == 6 )
++	{
++		// Mapped as usual, then pulled back onto the screen by the stored amount (analyzeLayout
++		// marked a window the transform had pushed wholly off it).
++		const Transform &t = p.transform;
++		const Real shiftY = p.offset[ index * 5 ] * (Real)TheDisplay->getHeight();
++		*loX = (Int)floorf( t.mapX( (Real)*loX ) + 0.5f );
++		*hiX = (Int)floorf( t.mapX( (Real)*hiX ) + 0.5f );
++		*loY = (Int)floorf( t.mapY( (Real)*loY ) + shiftY + 0.5f );
++		*hiY = (Int)floorf( t.mapY( (Real)*hiY ) + shiftY + 0.5f );
++		return;
++	}
 +	const Transform &t = p.transform;
 +	*loX = (Int)floorf( t.mapX( (Real)*loX ) + 0.5f );
 +	*hiX = (Int)floorf( t.mapX( (Real)*hiX ) + 0.5f );
@@ -4750,7 +4808,7 @@ index 00000000..4764fb0f
 +	if( p.resolutionFontK != 1.0f )
 +		return (Int)floorf( size * p.resolutionFontK + 0.5f );
 +	const Int index = p.next - 1;
-+	if( !p.transform.active || index < 0 || index >= (Int)p.scaled.size() || ( p.scaled[ index ] != 1 && p.scaled[ index ] != 4 ) )
++	if( !p.transform.active || index < 0 || index >= (Int)p.scaled.size() || ( p.scaled[ index ] != 1 && p.scaled[ index ] != 4 && p.scaled[ index ] != 6 ) )
 +		return size;
 +	return (Int)floorf( size * p.transform.fontK + 0.5f );
 +}
@@ -5767,6 +5825,137 @@ index 237d53d0..7b78e99f 100644
  	if (addresses.empty())
  		addresses = loopback;
  }
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPI.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPI.cpp
+index 462cf001..38650f7f 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPI.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPI.cpp
+@@ -55,6 +55,16 @@ static const UnsignedShort lobbyPort = 8086; ///< This is the UDP port used by a
+ AsciiString GetMessageTypeString(UnsignedInt type);
+ 
+ const UnsignedInt LANAPI::s_resendDelta = 10 * 1000;	///< This is how often we announce ourselves to the world
++
++// (1.30.22) Joining used to be a single UDP shot with 5 seconds to live: on a phone hotspot
++// one dropped packet either way was the whole attempt, and the player got "connection timed
++// out" in a room he could see. A join now gets 30 seconds, and the request goes out again
++// every 2 seconds inside it; the host answers a repeat from a player it already let in with
++// the same accept (LANAPIhandlers), so a lost accept heals instead of denying him as a
++// duplicate of himself. Leaving keeps the short timeout: its answer getting lost must not
++// hold the player in the lobby.
++static const UnsignedInt kJoinTimeoutMs = 30 * 1000;
++static const UnsignedInt kJoinResendMs = 2 * 1000;
+ /*
+ LANGame::LANGame( void )
+ {
+@@ -94,6 +104,9 @@ LANAPI::LANAPI( void ) : m_transport(NULL)
+ 	m_currentGame = NULL;
+ 	m_broadcastAddr = INADDR_BROADCAST;
+ 	m_directConnectRemoteIP = 0;
++	m_pendingGameIP = 0;
++	m_pendingSendIP = 0;
++	m_lastPendingSend = 0;
+ 	m_actionTimeout = 5000; // ms
+ 	m_lastUpdate = 0;
+ 	m_transport = new Transport;
+@@ -633,6 +646,39 @@ void LANAPI::update( void )
+ 		OnGameList(m_games);
+ 	}
+ 
++	// (1.30.22) Re-send an unanswered join / direct-connect request every kJoinResendMs until
++	// it is answered or the (long) join timeout runs out. The messages are rebuilt rather
++	// than stored: every field is re-read from the same places the first send read it.
++	if ((m_pendingAction == ACT_JOIN || m_pendingAction == ACT_JOINDIRECTCONNECT)
++		&& now - m_lastPendingSend >= kJoinResendMs)
++	{
++		if (m_pendingAction == ACT_JOIN)
++		{
++			LANMessage msg;
++			msg.LANMessageType = LANMessage::MSG_REQUEST_JOIN;
++			fillInLANMessage( &msg );
++			msg.GameToJoin.gameIP = m_pendingGameIP;
++			msg.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
++			msg.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
++			AsciiString s = "";
++			GetStringFromRegistry("\\ergc", "", s);
++			strlcpy(msg.GameToJoin.serial, s.str(), ARRAY_SIZE(msg.GameToJoin.serial));
++			msg.GameToJoin.serial[g_maxSerialLength-1] = '\0';
++			sendMessage(&msg, m_pendingSendIP);
++		}
++		else
++		{
++			LANMessage msg;
++			msg.LANMessageType = LANMessage::MSG_REQUEST_GAME_INFO;
++			fillInLANMessage(&msg);
++			msg.PlayerInfo.ip = GetLocalIP();
++			WideCharNCpy(msg.PlayerInfo.playerName, m_name.str(), g_lanPlayerNameLength);
++			msg.PlayerInfo.playerName[g_lanPlayerNameLength] = 0;
++			sendMessage(&msg, m_pendingSendIP);
++		}
++		m_lastPendingSend = now;
++	}
++
+ 	// Time out old actions
+ 	if (m_pendingAction != ACT_NONE && now > m_expiration)
+ 	{
+@@ -729,7 +775,10 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
+ 	sendMessage(&msg, ip);
+ 
+ 	m_pendingAction = ACT_JOIN;
+-	m_expiration = Clock_Milliseconds() + m_actionTimeout;
++	m_expiration = Clock_Milliseconds() + kJoinTimeoutMs;
++	m_pendingGameIP = msg.GameToJoin.gameIP;
++	m_pendingSendIP = ip;
++	m_lastPendingSend = Clock_Milliseconds();
+ }
+ 
+ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
+@@ -760,7 +809,10 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
+ 	sendMessage(&msg, ipaddress);
+ 
+ 	m_pendingAction = ACT_JOINDIRECTCONNECT;
+-	m_expiration = Clock_Milliseconds() + m_actionTimeout;
++	m_expiration = Clock_Milliseconds() + kJoinTimeoutMs;
++	m_pendingGameIP = ipaddress;
++	m_pendingSendIP = ipaddress;
++	m_lastPendingSend = Clock_Milliseconds();
+ }
+ 
+ void LANAPI::RequestGameLeave( void )
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPIhandlers.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPIhandlers.cpp
+index 4394d146..6ce5041f 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPIhandlers.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/LANAPIhandlers.cpp
+@@ -235,6 +235,31 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
+ 	}
+ 	LANMessage reply;
+ 	fillInLANMessage( &reply );
++	// (1.30.22) A join request is re-sent while the first one is unanswered (the joiner now
++	// retries every 2s for 30s: a phone hotspot drops UDP packets the old 5s single shot
++	// could not survive). If this sender is already in the game, his first request WAS
++	// accepted and only the accept was lost: send the same accept again instead of running
++	// the checks below, which would deny him as a duplicate of himself (serial, then name)
++	// and throw him out of a game he is already in.
++	if (!m_inLobby && m_currentGame && m_currentGame->getIP(0) == m_localIP && !m_currentGame->isGameInProgress())
++	{
++		for (int player = 1; player < MAX_SLOTS; ++player)
++		{
++			LANGameSlot *slot = m_currentGame->getLANSlot(player);
++			if (slot->isHuman() && m_currentGame->getIP(player) == senderIP && slot->getName().compare(msg->name) == 0)
++			{
++				reply.LANMessageType = LANMessage::MSG_JOIN_ACCEPT;
++				WideCharNCpy(reply.GameJoined.gameName, m_currentGame->getName().str(), g_lanGameNameLength);
++				reply.GameJoined.gameName[g_lanGameNameLength] = 0;
++				reply.GameJoined.slotPosition = player;
++				reply.GameJoined.gameIP = m_localIP;
++				reply.GameJoined.playerIP = senderIP;
++				sendMessage(&reply, 0);
++				DEBUG_LOG(("LANAPI::handleRequestJoin - %s is already in the game at slot %d; re-sent the accept\n", WideCharAsUtf8( msg->name ).str(), player));
++				return;
++			}
++		}
++	}
+ 	if (!m_inLobby && m_currentGame && m_currentGame->getIP(0) == m_localIP)
+ 	{
+ 		if (m_currentGame->isGameInProgress())
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp
 index f2b93357..b33dcd47 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/udp.cpp
@@ -16732,7 +16921,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..d4cd4302 100644
+index fcca0bb1..c2d0a225 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16781,7 +16970,7 @@ index fcca0bb1..d4cd4302 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.21 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, stencil clear + clear-guard fix, watches: marker/skinwatch/settings/genpowers\n",
++		DEBUG_LOG(( "[bundle] 1.30.22 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, stencil clear + clear-guard fix, star-tab on-screen clamp, lan join 30s + resend + host re-accept, watches: marker/skinwatch/settings/genpowers\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
