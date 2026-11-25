@@ -1600,7 +1600,7 @@ index 3662d26c..1e816bbd 100644
  	if (TheWritableGlobalData && num > 1)
  	{
 diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
-index 33b72fae..d994b149 100644
+index 33b72fae..1cd46062 100644
 --- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
 @@ -35,6 +35,7 @@
@@ -1754,7 +1754,7 @@ index 33b72fae..d994b149 100644
  			noteLogicTickDue( m_maxFPS, fastMode, networkPaced );
  			// a frame held by a scripted freeze keeps showing its last picture, rather than going back
  			// half a frame every other pass; smooth motion shows it whole too, since the update may have
-@@ -3526,6 +3597,60 @@ static void waitForRenderCap( Int logicFps )
+@@ -3526,6 +3597,136 @@ static void waitForRenderCap( Int logicFps )
  /** -----------------------------------------------------------------------------------------------
   * The "main loop" of the game engine. It will not return until the game exits.
   */
@@ -1812,10 +1812,86 @@ index 33b72fae..d994b149 100644
 +static void BundleAdpf_ReportFrame( Real ) {}
 +#endif
 +
++#if defined(__ANDROID__)
++//-------------------------------------------------------------------------------------------------
++// GeneralsX @feature Android port (1.30.23) Pre-warm: the owner's program of 2026-11-23 --
++// every "first time" inside a match is a hitch, so its cost is paid here, once, between the
++// load and the first logic frame, instead of across the first minutes of play. One pass:
++//   * the HUD's character set is rasterised into the font atlases (W3DPrewarmFontGlyphs);
++//   * two draws zoomed fully out over the player's own start, so the terrain's textures, the
++//     starting forces of every base in view, the shadow pass and the modern render targets
++//     are all built before control is handed over (the zoom is restored right after);
++//   * draws at the opening view until six in a row land under 25 ms -- the texture mirrors,
++//     the Vulkan pipelines and the post chain the match needs are warm by construction,
++//     because a real draw is what creates them (SdlResourceMirror makes a texture's GPU copy
++//     the first time a draw needs it; SdlPipelineCache likewise for pipelines).
++// The draws are the load screen's own trio (window update, display update, draw -- the same
++// calls LoadScreen::update makes while a map loads), and no logic runs during the pass, so
++// determinism and LAN sync are untouched: the first logic frame has not ticked yet. Bounded
++// (240 draws, 8 s) so a pathological map cannot hold the player hostage, and ZH_PREWARM=0
++// turns the whole pass off. The path grid needs no help: the zone manager's calculateZones
++// already runs to completion inside the map load (AIPathfind's classifyCells path).
++//-------------------------------------------------------------------------------------------------
++extern void W3DPrewarmFontGlyphs( Int *glyphCount );
++
++static void BundlePrewarm_OneDraw( void )
++{
++	TheGameEngine->serviceWindowsOS();
++	TheWindowManager->update();
++	TheDisplay->update();
++	TheDisplay->draw();
++}
++
++static void BundlePrewarm_Run( void )
++{
++	if( TheDisplay == NULL || TheWindowManager == NULL )
++		return;
++	const char *off = getenv( "ZH_PREWARM" );
++	if( off != NULL && off[ 0 ] == '0' )
++	{
++		DEBUG_LOG(( "[prewarm] off (ZH_PREWARM=0)\n" ));
++		return;
++	}
++	const UnsignedInt t0 = Clock_Milliseconds();
++	Int glyphs = 0;
++	W3DPrewarmFontGlyphs( &glyphs );
++	Int draws = 0;
++	if( TheTacticalView != NULL )
++	{
++		const Real savedZoom = TheTacticalView->getZoom();
++		TheTacticalView->setZoomToMax();
++		for( Int i = 0; i < 2; ++i )
++		{
++			BundlePrewarm_OneDraw();
++			++draws;
++		}
++		TheTacticalView->setZoom( savedZoom );
++	}
++	Int calm = 0;
++	while( draws < 240 && ( Clock_Milliseconds() - t0 ) < 8000 )
++	{
++		const UnsignedInt d0 = Clock_Milliseconds();
++		BundlePrewarm_OneDraw();
++		++draws;
++		if( Clock_Milliseconds() - d0 < 25 )
++		{
++			if( ++calm >= 6 )
++				break;
++		}
++		else
++			calm = 0;
++		if( TheGameEngine->getQuitting() )
++			break;
++	}
++	DEBUG_LOG(( "[prewarm] draws=%d ms=%u glyphs=%d settled=%d\n",
++		draws, Clock_Milliseconds() - t0, glyphs, calm >= 6 ? 1 : 0 ));
++}
++#endif
++
  void GameEngine::execute( void )
  {
  	UnsignedInt prevLoopTime = Clock_Milliseconds();
-@@ -3540,6 +3665,21 @@ void GameEngine::execute( void )
+@@ -3540,6 +3741,35 @@ void GameEngine::execute( void )
  
  		GameDataGoneCheck();		// the game's drive went away under another thread's read: stop here (Debug.h)
  
@@ -1834,10 +1910,24 @@ index 33b72fae..d994b149 100644
 +		}
 +#endif
 +
++#if defined(__ANDROID__)
++		// (1.30.23) Pre-warm on the rising edge of a match (not the shell game): the load has
++		// finished, the first logic frame has not ticked -- the one moment the first-time
++		// costs can be paid without touching play. See BundlePrewarm_Run above.
++		{
++			static Bool zhWasInGame = FALSE;
++			const Bool zhInGame = ( TheGameLogic && TheGameLogic->isInGame()
++				&& !TheGameLogic->isInShellGame() ) ? TRUE : FALSE;
++			if( zhInGame && !zhWasInGame )
++				BundlePrewarm_Run();
++			zhWasInGame = zhInGame;
++		}
++#endif
++
  		//if (TheGlobalData->m_vTune)
  		{
  #ifdef PERF_TIMERS
-@@ -3638,6 +3778,7 @@ void GameEngine::execute( void )
+@@ -3638,6 +3868,7 @@ void GameEngine::execute( void )
  				tFrameEnd = Clock_Ticks();
  				// from the last picture an earlier part of the pass presented, if it presented any
  				thisFrameMS = engineElapsedMS( thePassStart, tFrameEnd );
@@ -2787,6 +2877,61 @@ index ce871b73..817bb646 100644
  
  		//-------------------------------------------------------------------------------------------------
  		case GUI_COMMAND_EXIT_CONTAINER:
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+index 0d92305a..6a23f63b 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+@@ -67,6 +67,7 @@
+ #include "GameClient/GameFont.h"
+ #include "GameClient/GlobalLanguage.h"
+ #include "GameClient/ControlBar.h"
++#include "GameClient/GXUiScale.h"
+ #include "GameClient/Image.h"
+ #include "GameClient/GameWindowManager.h"
+ #include "GameClient/GadgetPushButton.h"
+@@ -508,7 +509,14 @@ void ControlBarScheme::validate(void) const
+ }
+ 
+ //
+-// Put one of the windows the scheme owns at its UL/LR, in the .wnd loader's own stretched space.
++// Put one of the windows the scheme owns at its UL/LR, in the .wnd loader's own stretched space,
++// then through the layout's GXUiScale transform: the scheme places these windows by hand, so it
++// maps its coordinates through the same transform the loader applied to the rest of
++// ControlBar.wnd (the contract stated in GXUiScale.h). (1.30.23) Until now the mapping was
++// missing here, so at interface scales above 100% the scheme's elements stood unscaled against
++// a scaled bar -- the general's star tab (ButtonGeneral) first, clipped at the bar's right
++// edge. The parent was placed by the loader under the same transform, so the placement stays
++// parent-relative exactly as before; with no active transform nothing changes at all.
+ //
+ static void placeSchemeWindow( GameWindow *win, const ICoord2D& ul, const ICoord2D& lr,
+ 															 const Coord2D& resMultiplier )
+@@ -517,11 +525,22 @@ static void placeSchemeWindow( GameWindow *win, const ICoord2D& ul, const ICoord
+ 	GameWindow *parent = win->winGetParent();
+ 	if( parent )
+ 		parent->winGetScreenPosition( &parX, &parY );
+-	const Int x = ul.x * resMultiplier.x - parX;
+-	const Int y = ul.y * resMultiplier.y - parY;
++	Int x = ul.x * resMultiplier.x - parX;
++	Int y = ul.y * resMultiplier.y - parY;
++	Int w = ( lr.x - ul.x ) * resMultiplier.x + COMMAND_BAR_SIZE_OFFSET;
++	Int h = ( lr.y - ul.y ) * resMultiplier.y + COMMAND_BAR_SIZE_OFFSET;
++	const GXUiScale::Transform &t = GXUiScale::forLayout( "ControlBar.wnd" );
++	if( t.active )
++	{
++		const Real ax = ul.x * resMultiplier.x, ay = ul.y * resMultiplier.y;
++		const Real bx = lr.x * resMultiplier.x, by = lr.y * resMultiplier.y;
++		x = (Int)( t.mapX( ax ) + 0.5f ) - parX;
++		y = (Int)( t.mapY( ay ) + 0.5f ) - parY;
++		w = (Int)( t.mapX( bx ) - t.mapX( ax ) + 0.5f ) + COMMAND_BAR_SIZE_OFFSET;
++		h = (Int)( t.mapY( by ) - t.mapY( ay ) + 0.5f ) + COMMAND_BAR_SIZE_OFFSET;
++	}
+ 	win->winSetPosition( x, y );
+-	win->winSetSize( ( lr.x - ul.x ) * resMultiplier.x + COMMAND_BAR_SIZE_OFFSET,
+-									 ( lr.y - ul.y ) * resMultiplier.y + COMMAND_BAR_SIZE_OFFSET );
++	win->winSetSize( w, h );
+ }
+ 
+ /// <prefix><middle><suffix> for each suffix from the mapped images; every one NULL when the scheme names no prefix
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
 index 7c45adf6..b09a6ed3 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
@@ -3844,10 +3989,10 @@ index 520609a6..b735c734 100644
  	Int wanted = -1;
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
 new file mode 100644
-index 00000000..d90ccfad
+index 00000000..4764fb0f
 --- /dev/null
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
-@@ -0,0 +1,966 @@
+@@ -0,0 +1,922 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -4012,7 +4157,7 @@ index 00000000..d90ccfad
 +	struct Parsing
 +	{
 +		std::vector<Int> scaled;  // per window with a rectangle, in file order: 0 keep, 1 scale, 2 move off screen,
-+		                          // 3 moved decoration, 4 wrapped slot, 5 wrapping frame, 6 pulled back on screen
++		                          // 3 moved decoration, 4 wrapped slot, 5 wrapping frame
 +		std::vector<Real> offset; // decision 3, per window: old centre x, y, new centre x, y, scale (fractions of the screen)
 +		Int next;
 +		GXUiScale::Transform transform;
@@ -4603,38 +4748,6 @@ index 00000000..d90ccfad
 +						p.offset[ i * 5 + c ] = p.offset[ from * 5 + c ];
 +				}
 +			}
-+			// (1.30.22) A window the transform pushes wholly off the screen is pulled back to
-+			// the edge it left by, translation only: the control bar is scaled around the
-+			// bottom, so at high interface scales its design-top windows go above the screen
-+			// (the general's star tab, ButtonGeneral: fitted y[-0.614,-0.464] at 170% on the
-+			// owner's phone) -- invisible and untappable, with the powers bar resting where
-+			// it should sit under it. Only wholly-off windows move; everything partly on
-+			// screen keeps the transform exactly as computed.
-+			if( t.active && strcmp( baseName( layoutFile ), "ControlBar.wnd" ) == 0 )
-+			{
-+				if( p.offset.size() != p.scaled.size() * 5 )
-+					p.offset.assign( p.scaled.size() * 5, 0.0f );
-+				for( size_t i = 0; i < rectWins.size() && i < p.scaled.size(); ++i )
-+				{
-+					if( p.scaled[ i ] != 1 )
-+						continue;
-+					const Win &w = *rectWins[ i ];
-+					const Real fy0 = w.lo[ 1 ] / w.res[ 1 ] * t.ky + t.addY;
-+					const Real fy1 = w.hi[ 1 ] / w.res[ 1 ] * t.ky + t.addY;
-+					Real shift = 0.0f;
-+					if( fy1 <= 0.0f )
-+						shift = -fy0;
-+					else if( fy0 >= 1.0f )
-+						shift = 1.0f - fy1;
-+					if( shift != 0.0f )
-+					{
-+						p.scaled[ i ] = 6;
-+						p.offset[ i * 5 ] = shift;
-+						fprintf( stderr, "GXUiScale: %s window %s fitted y[%.3f,%.3f] wholly off screen; pulled back by %.3f\n",
-+							baseName( layoutFile ), w.name.c_str(), fy0, fy1, shift );
-+					}
-+				}
-+			}
 +			Int scaledCount = 0;
 +			for( size_t i = 0; i < p.scaled.size(); ++i )
 +				scaledCount += ( p.scaled[ i ] == 1 || p.scaled[ i ] == 4 || p.scaled[ i ] == 5 ) ? 1 : 0;
@@ -4781,18 +4894,6 @@ index 00000000..d90ccfad
 +		*hiY += h;
 +		return;
 +	}
-+	if( p.scaled[ index ] == 6 )
-+	{
-+		// Mapped as usual, then pulled back onto the screen by the stored amount (analyzeLayout
-+		// marked a window the transform had pushed wholly off it).
-+		const Transform &t = p.transform;
-+		const Real shiftY = p.offset[ index * 5 ] * (Real)TheDisplay->getHeight();
-+		*loX = (Int)floorf( t.mapX( (Real)*loX ) + 0.5f );
-+		*hiX = (Int)floorf( t.mapX( (Real)*hiX ) + 0.5f );
-+		*loY = (Int)floorf( t.mapY( (Real)*loY ) + shiftY + 0.5f );
-+		*hiY = (Int)floorf( t.mapY( (Real)*hiY ) + shiftY + 0.5f );
-+		return;
-+	}
 +	const Transform &t = p.transform;
 +	*loX = (Int)floorf( t.mapX( (Real)*loX ) + 0.5f );
 +	*hiX = (Int)floorf( t.mapX( (Real)*hiX ) + 0.5f );
@@ -4808,7 +4909,7 @@ index 00000000..d90ccfad
 +	if( p.resolutionFontK != 1.0f )
 +		return (Int)floorf( size * p.resolutionFontK + 0.5f );
 +	const Int index = p.next - 1;
-+	if( !p.transform.active || index < 0 || index >= (Int)p.scaled.size() || ( p.scaled[ index ] != 1 && p.scaled[ index ] != 4 && p.scaled[ index ] != 6 ) )
++	if( !p.transform.active || index < 0 || index >= (Int)p.scaled.size() || ( p.scaled[ index ] != 1 && p.scaled[ index ] != 4 ) )
 +		return size;
 +	return (Int)floorf( size * p.transform.fontK + 0.5f );
 +}
@@ -16921,7 +17022,7 @@ index 7ce32623..aa7cc49a 100644
  	unsigned int TexturesUploaded;
  	unsigned int BuffersUploaded;
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
-index fcca0bb1..c2d0a225 100644
+index fcca0bb1..b55425c3 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
 @@ -31,6 +31,7 @@
@@ -16970,7 +17071,7 @@ index fcca0bb1..c2d0a225 100644
 +		const char *d1Env = getenv( "ZH_D1_MERGE" );
 +		const char *adpfEnv = getenv( "ZH_ADPF" );
 +		const char *scaleEnv = getenv( "GX_RENDER_SCALE" );
-+		DEBUG_LOG(( "[bundle] 1.30.22 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, stencil clear + clear-guard fix, star-tab on-screen clamp, lan join 30s + resend + host re-accept, watches: marker/skinwatch/settings/genpowers\n",
++		DEBUG_LOG(( "[bundle] 1.30.23 features: d1-merge %s, adpf %s, render-scale %s, lan stale-ip + wifi-first, sun cap 2048 + half-rate, ocean fft caps, player-mod (00) priority over reforged mount, stencil clear + clear-guard fix, scheme windows through GXUiScale (star tab), prewarm at match start (glyphs + zoom-out pass + settle draws), lan join 30s + resend + host re-accept, watches: marker/skinwatch/settings/genpowers\n",
 +			(d1Env == NULL || d1Env[ 0 ] != '0') ? "on" : "OFF",
 +			(adpfEnv == NULL || adpfEnv[ 0 ] != '0') ? "on" : "OFF",
 +			scaleEnv ? scaleEnv : "100" ));
@@ -19566,6 +19667,55 @@ index 855ac561..80a354c6 100644
  	else
  	{
  		textPos.x = origin.x + tData->leftMargin;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
+index 27b11932..d5dbb904 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
+@@ -160,3 +160,44 @@ void W3DFontLibrary::releaseFontData( GameFont *font )
+ 
+ // PUBLIC FUNCTIONS ///////////////////////////////////////////////////////////
+ 
++//-------------------------------------------------------------------------------------------------
++// GeneralsX @feature Android port (1.30.23) Pre-warm, glyph half: rasterise the character set
++// the HUD and the chat can show into every loaded font's atlas NOW, at match load, instead of
++// one glyph at a time across the first minutes of play (each first-shown letter used to pay a
++// FreeType rasterisation plus an atlas upload mid-frame). Get_Char_Data stores a glyph the
++// first time it is asked for (Store_GDI_Char), so asking is the whole mechanism. The set:
++// printable ASCII, the Arabic letters and marks, both Arabic digit families, and the Arabic
++// presentation forms the shaping path actually emits. Called once per match by the engine's
++// pre-warm pass (GameEngine::execute), before its warm-up draws.
++//-------------------------------------------------------------------------------------------------
++void W3DPrewarmFontGlyphs( Int *glyphCount )
++{
++	Int count = 0;
++	if( TheFontLibrary )
++	{
++		for( GameFont *font = TheFontLibrary->firstFont(); font; font = font->next )
++		{
++			if( !font->fontData )
++				continue;
++			FontCharsClass *chars = static_cast<FontCharsClass *>( font->fontData );
++			static const struct { WideChar lo, hi; } ranges[] =
++			{
++				{ 0x0020, 0x007E },	// printable ASCII: Latin, digits, punctuation
++				{ 0x0621, 0x0652 },	// Arabic letters and marks
++				{ 0x0660, 0x0669 },	// Arabic-Indic digits
++				{ 0x06F0, 0x06F9 },	// Eastern Arabic digits
++				{ 0xFB50, 0xFBC1 },	// Arabic presentation forms-A
++				{ 0xFBD3, 0xFDFF },	// Arabic presentation forms-A (rest)
++				{ 0xFE80, 0xFEFC },	// Arabic presentation forms-B
++			};
++			for( Int r = 0; r < (Int)( sizeof( ranges ) / sizeof( ranges[ 0 ] ) ); ++r )
++				for( WideChar ch = ranges[ r ].lo; ch <= ranges[ r ].hi; ++ch )
++				{
++					chars->Get_Char_Data( ch );
++					++count;
++				}
++		}
++	}
++	if( glyphCount )
++		*glyphCount = count;
++}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
 new file mode 100644
 index 00000000..5b4017b6
