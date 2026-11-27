@@ -2649,3 +2649,470 @@ print('v1.29/v1.30 self-checks passed')
 
 
 print('PHASE 3 DONE')
+
+# ---------------- 15) v1.31 HD textures downloader ----------------
+# The optional HD textures pack (owner's order, 2026-11-27): the two
+# official Reforged*.big archives ride OUTSIDE the APK and the player
+# downloads them from inside the launcher, from the project's own
+# official channel (zerohour.gg, the same signed distribution the
+# Windows launcher uses; sizes + sha256 pinned here from the signed
+# _versions.json manifest for v4.3.2, both verified against the
+# harvested files). They land in the game folder root, where the
+# engine's archive system mounts Reforged*.big at startup (gated by
+# the engine's own HDTextures key, default on). No engine change.
+HD_JAVA = '''
+package com.generalsx.zerohour;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+
+/**
+ * Zero Hour Reforged (v1.31): the optional HD textures pack.
+ *
+ * Two official archives -- ReforgedTerrain.big (the HD ground tiles)
+ * and ReforgedTextures.big (the HD texture set) -- are too heavy for
+ * the APK, so the player downloads them once, from inside the
+ * launcher's Interface settings, straight from the project's
+ * official channel into the game folder root. The engine mounts
+ * Reforged*.big from that folder at startup on its own (its
+ * HDTextures option, on by default), so this class is only a
+ * downloader: resumable .part files, the sha256 of the signed
+ * channel manifest verified over the download stream itself, and
+ * the final rename only after size and hash both pass.
+ */
+final class HdTextures {
+
+    private HdTextures() {}
+
+    static final class Pack {
+        final String name;
+        final String url;
+        final long size;
+        final String sha256;
+
+        Pack(String name, String url, long size, String sha256) {
+            this.name = name;
+            this.url = url;
+            this.size = size;
+            this.sha256 = sha256;
+        }
+    }
+
+    static final Pack[] PACKS = {
+        new Pack("ReforgedTerrain.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedTerrain.big",
+            227914020L,
+            "8e8081dcefbd8dbd004585bbd38f62de0a8e729fc80134c632f4f22f1a3a2f0d"),
+        new Pack("ReforgedTextures.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedTextures.big",
+            1068574664L,
+            "6647bb2e0cbaaba46a0c4345245303abe8603723932e6b0642e100e508a81f2d"),
+    };
+
+    static final class Cancelled extends IOException {
+        Cancelled() { super("cancelled"); }
+    }
+
+    interface Listener {
+        void onProgress(long done, long total);
+        boolean isCancelled();
+    }
+
+    static File gameDir(Context ctx) {
+        String p = SetupActivity.getSavedGamePath(ctx);
+        return (p == null || p.isEmpty()) ? null : new File(p);
+    }
+
+    static boolean fileOk(File dir, Pack pk) {
+        File f = new File(dir, pk.name);
+        return f.isFile() && f.length() == pk.size;
+    }
+
+    static boolean allInstalled(File dir) {
+        if (dir == null) return false;
+        for (Pack pk : PACKS) {
+            if (!fileOk(dir, pk)) return false;
+        }
+        return true;
+    }
+
+    static long totalSize() {
+        long t = 0;
+        for (Pack pk : PACKS) t += pk.size;
+        return t;
+    }
+
+    private static long missingBytes(File dir) {
+        long t = 0;
+        for (Pack pk : PACKS) {
+            if (!fileOk(dir, pk)) t += pk.size;
+        }
+        return t;
+    }
+
+    /** Blocking; call from a worker thread. Throws on any failure;
+     *  a cancelled run keeps its .part files for the next resume. */
+    static void downloadAll(File dir, Listener l) throws IOException {
+        long total = totalSize();
+        long need = missingBytes(dir);
+        if (need > 0 && dir.getUsableSpace() < need + 67108864L) {
+            throw new IOException("space");
+        }
+        long doneBase = 0;
+        for (Pack pk : PACKS) {
+            if (fileOk(dir, pk)) {
+                doneBase += pk.size;
+                l.onProgress(doneBase, total);
+                continue;
+            }
+            downloadOne(dir, pk, doneBase, total, l);
+            doneBase += pk.size;
+            l.onProgress(doneBase, total);
+        }
+    }
+
+    private static void downloadOne(File dir, Pack pk, long doneBase,
+            long total, Listener l) throws IOException {
+        File part = new File(dir, pk.name + ".part");
+        File dest = new File(dir, pk.name);
+        long resume = part.isFile() ? part.length() : 0;
+        if (resume > pk.size) {
+            part.delete();
+            resume = 0;
+        }
+        MessageDigest md = newDigest();
+        if (resume > 0) {
+            // Fold the bytes already on disk into the hash, so the
+            // final check covers the whole file, not just the tail.
+            long folded = foldInto(part, md);
+            if (folded != resume) {
+                part.delete();
+                resume = 0;
+                md = newDigest();
+            }
+        }
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        FileOutputStream out = null;
+        try {
+            int status = -1;
+            String url = pk.url;
+            for (int hop = 0; hop < 6; hop++) {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(30000);
+                conn.setReadTimeout(60000);
+                conn.setInstanceFollowRedirects(false);
+                if (resume > 0) {
+                    conn.setRequestProperty("Range", "bytes=" + resume + "-");
+                }
+                status = conn.getResponseCode();
+                if (status == 301 || status == 302 || status == 303
+                        || status == 307 || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null) throw new IOException("http " + status);
+                    url = loc;
+                    continue;
+                }
+                break;
+            }
+            if (resume > 0 && status != 206) {
+                // The server ignored the range: start the file over.
+                resume = 0;
+                md = newDigest();
+            }
+            if (status != 200 && status != 206) {
+                throw new IOException("http " + status);
+            }
+            in = conn.getInputStream();
+            out = new FileOutputStream(part, resume > 0);
+            byte[] buf = new byte[262144];
+            long got = resume;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (l.isCancelled()) throw new Cancelled();
+                out.write(buf, 0, n);
+                md.update(buf, 0, n);
+                got += n;
+                l.onProgress(doneBase + got, total);
+            }
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            if (part.length() != pk.size) {
+                part.delete();
+                throw new IOException("size");
+            }
+            if (!hex(md.digest()).equals(pk.sha256)) {
+                part.delete();
+                throw new IOException("hash");
+            }
+            if (dest.exists()) dest.delete();
+            if (!part.renameTo(dest)) {
+                throw new IOException("rename");
+            }
+        } finally {
+            if (out != null) { try { out.close(); } catch (Exception e) {} }
+            if (in != null) { try { in.close(); } catch (Exception e) {} }
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static MessageDigest newDigest() throws IOException {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (Exception e) {
+            throw new IOException("sha256 unavailable");
+        }
+    }
+
+    private static long foldInto(File f, MessageDigest md) {
+        long total = 0;
+        InputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            byte[] buf = new byte[262144];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+                total += n;
+            }
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (in != null) { try { in.close(); } catch (Exception e) {} }
+        }
+        return total;
+    }
+
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            out[i * 2] = digits[(bytes[i] >> 4) & 0xF];
+            out[i * 2 + 1] = digits[bytes[i] & 0xF];
+        }
+        return new String(out);
+    }
+
+    static int deleteAll(File dir) {
+        int n = 0;
+        for (Pack pk : PACKS) {
+            if (new File(dir, pk.name).delete()) n++;
+            new File(dir, pk.name + ".part").delete();
+        }
+        return n;
+    }
+}
+'''
+hd_path = os.path.join(JAVA_DIR, 'HdTextures.java')
+if os.path.exists(hd_path):
+    sys.exit('phase3: HdTextures.java already exists -- refusing to overwrite')
+open(hd_path, 'w', encoding='utf-8').write(HD_JAVA)
+print('wrote', os.path.relpath(hd_path, SRC))
+
+edit(SETUP, [
+    # 15a) the card joins the Interface tab, after the preset card
+    ('''                buildGfxPresetSection(page);
+                buildLogSettingsSection(page);''',
+     '''                buildGfxPresetSection(page);
+                buildHdTexturesSection(page);
+                buildLogSettingsSection(page);'''),
+    # 15b) the card builder + download/delete handlers, before tabTitle()
+    ('''    private int tabTitle(int tab) {''',
+     '''    // v1.31: the HD textures card. The two official archives are
+    // far too heavy for the APK, so they are the player's own
+    // optional download (HdTextures): one tap, a progress dialog,
+    // the channel hash verified, and the engine picks the files up
+    // from the game folder on its next launch by itself.
+    private android.app.AlertDialog mHdDialog;
+    private android.widget.ProgressBar mHdBar;
+    private android.widget.TextView mHdPct;
+    private volatile boolean mHdCancel;
+
+    private void buildHdTexturesSection(LinearLayout page) {
+        LinearLayout card = UiKit.card(page);
+        UiKit.sectionHeader(card, R.drawable.ic_gzh_display,
+            getString(R.string.setup_card_hd_textures), true);
+        UiKit.supporting(card, getString(R.string.setup_hd_desc));
+        java.io.File dir = HdTextures.gameDir(this);
+        if (dir == null) {
+            UiKit.helpText(card, getString(R.string.setup_hd_no_folder));
+            return;
+        }
+        if (HdTextures.allInstalled(dir)) {
+            UiKit.helpText(card, getString(R.string.setup_hd_installed));
+            UiKit.button(card, UiKit.BTN_OUTLINE, R.drawable.ic_gzh_display,
+                getString(R.string.setup_hd_delete), this::onDeleteHdTextures);
+        } else {
+            UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_display,
+                getString(R.string.setup_hd_download), this::onDownloadHdTextures);
+        }
+    }
+
+    private void onDownloadHdTextures() {
+        final java.io.File dir = HdTextures.gameDir(this);
+        if (dir == null) return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.setup_hd_confirm_title)
+            .setMessage(R.string.setup_hd_confirm_msg)
+            .setNegativeButton(R.string.common_cancel, null)
+            .setPositiveButton(R.string.setup_hd_download, (d, w) ->
+                startHdDownload(dir))
+            .show();
+    }
+
+    private void startHdDownload(final java.io.File dir) {
+        mHdCancel = false;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        mHdBar = new android.widget.ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal);
+        mHdBar.setMax(100);
+        mHdBar.setProgress(0);
+        box.addView(mHdBar);
+        mHdPct = new android.widget.TextView(this);
+        mHdPct.setText("0%");
+        box.addView(mHdPct);
+        mHdDialog = new android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.setup_hd_progress)
+            .setView(box)
+            .setNegativeButton(R.string.common_cancel, (d, w) -> mHdCancel = true)
+            .setCancelable(false)
+            .show();
+        new Thread(() -> {
+            String error = null;
+            try {
+                HdTextures.downloadAll(dir, new HdTextures.Listener() {
+                    @Override public void onProgress(long done, long total) {
+                        final int pct = total > 0
+                            ? (int) (done * 100 / total) : 0;
+                        runOnUiThread(() -> {
+                            if (mHdBar != null) mHdBar.setProgress(pct);
+                            if (mHdPct != null) mHdPct.setText(pct + "%");
+                        });
+                    }
+                    @Override public boolean isCancelled() {
+                        return mHdCancel;
+                    }
+                });
+            } catch (HdTextures.Cancelled c) {
+                error = "cancelled";
+            } catch (Exception e) {
+                error = e.getMessage();
+            }
+            final String err = error;
+            runOnUiThread(() -> finishHdDownload(err));
+        }).start();
+    }
+
+    private void finishHdDownload(String error) {
+        if (mHdDialog != null) {
+            mHdDialog.dismiss();
+            mHdDialog = null;
+        }
+        mHdBar = null;
+        mHdPct = null;
+        if (error == null) {
+            android.widget.Toast.makeText(this,
+                R.string.setup_hd_done, android.widget.Toast.LENGTH_LONG).show();
+        } else if ("cancelled".equals(error)) {
+            // Silent: the partial files stay and the next run resumes.
+        } else if ("space".equals(error)) {
+            android.widget.Toast.makeText(this,
+                R.string.setup_hd_no_space, android.widget.Toast.LENGTH_LONG).show();
+        } else {
+            android.widget.Toast.makeText(this,
+                R.string.setup_hd_failed, android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void onDeleteHdTextures() {
+        final java.io.File dir = HdTextures.gameDir(this);
+        if (dir == null) return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.setup_hd_delete_title)
+            .setMessage(R.string.setup_hd_delete_msg)
+            .setNegativeButton(R.string.common_cancel, null)
+            .setPositiveButton(R.string.setup_hd_delete, (d, w) -> {
+                HdTextures.deleteAll(dir);
+                android.widget.Toast.makeText(this,
+                    R.string.setup_hd_deleted,
+                    android.widget.Toast.LENGTH_LONG).show();
+            })
+            .show();
+    }
+
+    private int tabTitle(int tab) {'''),
+])
+
+# ---------------- 15s) HD textures strings -----------------
+HD_STRINGS_EN = [
+    ('setup_card_hd_textures', 'HD textures'),
+    ('setup_hd_desc', 'The official Reforged HD ground and texture packs (optional). Downloaded once into the game folder and active from the next launch. About 1.3 GB in total -- Wi-Fi is recommended.'),
+    ('setup_hd_download', 'Download the packs'),
+    ('setup_hd_delete', 'Delete the packs'),
+    ('setup_hd_installed', 'Downloaded and ready -- active from the next launch.'),
+    ('setup_hd_no_folder', 'Pick the game folder on Home first.'),
+    ('setup_hd_confirm_title', 'Download the HD textures?'),
+    ('setup_hd_confirm_msg', 'Two files (about 1.3 GB) are downloaded from the project channel and saved into the game folder. A stopped download resumes where it left off.'),
+    ('setup_hd_progress', 'Downloading the HD textures'),
+    ('setup_hd_done', 'Download complete -- the HD textures are active from the next launch'),
+    ('setup_hd_failed', 'Download failed -- check the connection and try again'),
+    ('setup_hd_no_space', 'Not enough free space on this phone'),
+    ('setup_hd_delete_title', 'Delete the HD textures?'),
+    ('setup_hd_delete_msg', 'The two packs (about 1.3 GB) are removed from the game folder. You can download them again any time.'),
+    ('setup_hd_deleted', 'The HD textures were deleted'),
+]
+HD_STRINGS_AR = [
+    ('setup_card_hd_textures', 'الخامات عالية الجودة'),
+    ('setup_hd_desc', 'حزمتا الأرضيات والخامات عالية الجودة الرسميتان من Reforged (اختياري). تُنزّل مرة واحدة داخل مجلد اللعبة وتعمل من التشغيل القادم. الحجم الكلي نحو 1.3 غيغابايت -- يُفضّل Wi-Fi.'),
+    ('setup_hd_download', 'تنزيل الحزمتين'),
+    ('setup_hd_delete', 'حذف الحزمتين'),
+    ('setup_hd_installed', 'منزّلة وجاهزة -- تعمل من التشغيل القادم.'),
+    ('setup_hd_no_folder', 'اختر مجلد اللعبة من الرئيسية أولًا.'),
+    ('setup_hd_confirm_title', 'تنزيل الخامات عالية الجودة؟'),
+    ('setup_hd_confirm_msg', 'يُنزّل ملفان (نحو 1.3 غيغابايت) من قناة المشروع الرسمية ويُحفظان في مجلد اللعبة. التنزيل المتوقف يُستأنف من حيث توقّف.'),
+    ('setup_hd_progress', 'جارٍ تنزيل الخامات عالية الجودة'),
+    ('setup_hd_done', 'اكتمل التنزيل -- الخامات تعمل من التشغيل القادم'),
+    ('setup_hd_failed', 'فشل التنزيل -- تحقق من الاتصال وحاول مجددًا'),
+    ('setup_hd_no_space', 'لا توجد مساحة كافية على هذا الهاتف'),
+    ('setup_hd_delete_title', 'حذف الخامات عالية الجودة؟'),
+    ('setup_hd_delete_msg', 'تُحذف الحزمتان (نحو 1.3 غيغابايت) من مجلد اللعبة. يمكنك تنزيلهما مجددًا في أي وقت.'),
+    ('setup_hd_deleted', 'حُذفت الخامات عالية الجودة'),
+]
+count = 0
+for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
+    s = open(strings_xml, encoding='utf-8').read()
+    anchor = None
+    for line in s.split('\n'):
+        if 'name="nav_tab_reforged"' in line:
+            anchor = line
+            break
+    if anchor is None:
+        continue
+    if 'name="setup_card_hd_textures"' in s:
+        sys.exit(f'phase3: {strings_xml} already carries setup_card_hd_textures')
+    is_ar = os.path.basename(os.path.dirname(strings_xml)) == 'values-ar'
+    block = ''.join(
+        f'\n    <string name="{name}">{runlog_escape(text)}</string>'
+        for name, text in (HD_STRINGS_AR if is_ar else HD_STRINGS_EN))
+    s = s.replace(anchor, anchor + block, 1)
+    open(strings_xml, 'w', encoding='utf-8').write(s)
+    count += 1
+if count < 10:
+    sys.exit(f'phase3: only {count} locale files carried nav_tab_reforged -- expected 10+')
+print(f'HD textures strings added to {count} locale files')
