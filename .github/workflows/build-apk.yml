@@ -64,7 +64,7 @@ env:
   # (the v1 local build tree). Bump only with a re-extracted overlay.
   MYSOREZ_REF: a520ed1b693f18fd1404d2cc85b33ba041b52523
   REFORGED_REPO: olcayseygan/cncgeneralszh-reforged
-  REFORGED_PIN: 61dbc593fb4eecb7af891b80c4c491c3ad2b791d
+  REFORGED_PIN: ab986646b3ab5a60e8379f775f945d5dc5eb4273
   # Toolchain pins, identical to upstream's own build-android.yml.
   NDK_VERSION: "27.2.12479018"
   GRADLE_VERSION: "8.9"
