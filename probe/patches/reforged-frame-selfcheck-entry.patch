@@ -1,8 +1,8 @@
 diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
-index 7dbbfb16..10a1f1d6 100644
+index f419d45..17c27c1 100644
 --- a/GeneralsMD/Code/CMakeLists.txt
 +++ b/GeneralsMD/Code/CMakeLists.txt
-@@ -1481,12 +1481,47 @@ if(ZH_PLATFORM_POSIX)
+@@ -1651,12 +1680,47 @@ if(ZH_PLATFORM_POSIX)
  
    # A3a's frame: a clear read back, and the gamma pass through a picture that shows any flip.  Needs a GPU
    # but no window; exits 77 (skipped, and ctest says so) where SDL has no GPU device to give.
@@ -52,10 +52,10 @@ index 7dbbfb16..10a1f1d6 100644
    # A3c's resolve: the device's state into the generators' descriptions and the constants their
    # programs read, on a headless device.  No GPU.
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index cc0316a7..9a804e2f 100644
+index feb4c64..8106ed4 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-@@ -30,6 +30,17 @@
+@@ -45,6 +46,17 @@ std::map<SdlGpuFrame *, FrameOwnerHooks> NativeOwnerHooks;
  #include <stdlib.h>
  #include <string.h>
  
@@ -73,7 +73,7 @@ index cc0316a7..9a804e2f 100644
  // The back buffer's format.  D3D9's X8R8G8B8 and A8R8G8B8 are these bytes in this order.
  static const SDL_GPUTextureFormat BACK_BUFFER_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
  
-@@ -165,9 +176,11 @@ SdlGpuFrame::SdlGpuFrame() :
+@@ -187,9 +1973,11 @@ SdlGpuFrame::SdlGpuFrame() :
  
  SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsigned int height, std::string & error)
  {
@@ -85,7 +85,7 @@ index cc0316a7..9a804e2f 100644
  #if defined(__ANDROID__)
  	// A default SDL GPU device requires the Vulkan core features depthClamp and
  	// shaderClipDistance, and mobile GPUs of the Mali-G52 class implement neither:
-@@ -197,6 +210,7 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
+@@ -219,13 +2007,43 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
  		delete frame;
  		return NULL;
  	}
@@ -93,7 +93,47 @@ index cc0316a7..9a804e2f 100644
  	// The one place a RenderWindow is taken back to what it is: C2 hands the device its SDL_Window.
  	frame->Window = reinterpret_cast<SDL_Window *>(window);
  	if (frame->Window != NULL && !SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
-@@ -216,11 +230,13 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
+-		error = std::string("SDL_ClaimWindowForGPUDevice: ") + SDL_GetError();
+-		frame->Window = NULL;
+-		delete frame;
+-		return NULL;
++		// (1.30.24) On Android the native window's surface routinely is not ready the instant
++		// device creation asks for it -- the launch racing the activity to the foreground, a
++		// lock screen, a fast relaunch after a crash -- and the single failed claim used to
++		// kill the whole launch (S23 Ultra field bundle, 2026-11-26: 4 of 12 launches died
++		// during load, one ending in Release Crash ERROR:D3DFailureMessage at engine init).
++		// The surface normally arrives within a few hundred milliseconds, so wait for it:
++		// pump events in short slices and retry the claim for up to three seconds. Only a
++		// window that never becomes claimable fails, with the same error as before.
++		const Uint64 claimDeadline = SDL_GetTicks() + 3000;
++		bool claimed = false;
++		while (SDL_GetTicks() < claimDeadline) {
++			SDL_WaitEventTimeout(NULL, 50);
++			if (SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
++				claimed = true;
++				break;
++			}
++		}
++		if (!claimed) {
++			error = std::string("SDL_ClaimWindowForGPUDevice: ") + SDL_GetError();
++			frame->Window = NULL;
++			delete frame;
++			return NULL;
++		}
++		fprintf(stderr, "SdlGpuFrame: the window claim succeeded after a wait (the surface was not ready at first ask)\n");
++	}
++	// (v1.26 P1) Three frames in flight instead of SDL's default two: the swapchain
++	// acquire fence-waits on the submit from allowedFramesInFlight presents ago, so a
++	// third image absorbs one slow frame instead of stalling a later Present in full.
++	if (frame->Window != NULL) {
++		if (SDL_SetGPUAllowedFramesInFlight(frame->GpuDevice, 3))
++			fprintf(stderr, "SdlGpuFrame: allowed frames in flight = 3\n");
++		else
++			fprintf(stderr, "SdlGpuFrame: SDL_SetGPUAllowedFramesInFlight(3) refused: %s\n", SDL_GetError());
+ 	}
+ 	const SdlGpuDepthFormat depth = Sdl_Select_Depth_Format(
+ 		[frame](SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
+@@ -238,11 +2056,13 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
  		delete frame;
  		return NULL;
  	}
@@ -109,7 +149,7 @@ index cc0316a7..9a804e2f 100644
  
 diff --git a/GeneralsMD/Code/Tests/frame_selfcheck_main.cpp b/GeneralsMD/Code/Tests/frame_selfcheck_main.cpp
 new file mode 100644
-index 00000000..46542e6a
+index 0000000..460fb29
 --- /dev/null
 +++ b/GeneralsMD/Code/Tests/frame_selfcheck_main.cpp
 @@ -0,0 +1,713 @@
@@ -827,10 +867,10 @@ index 00000000..46542e6a
 +	return rc;
 +}
 diff --git a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
-index 984fb0ca..b0cb51c4 100644
+index d100c3b..085e16c 100644
 --- a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
 +++ b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
-@@ -69,6 +69,17 @@ static int failures = 0;
+@@ -70,6 +70,17 @@ static int failures = 0;
  #define CHECK(condition) \
  	do { if (!(condition)) { ++failures; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); } } while (0)
  
@@ -848,12 +888,21 @@ index 984fb0ca..b0cb51c4 100644
  // Bind the production fragment layout even when a normal-only fixture has no mesh hulls.
  static void push_empty_visual_water(SDL_GPUCommandBuffer *commands,const SdlWaterPixelConstants &water)
  {
-@@ -7002,21 +7013,31 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
+@@ -7100,6 +7111,7 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
  
  int main()
  {
 +	ZH_CRUMB("init-begin");
- 	if (!SDL_Init(SDL_INIT_VIDEO)) {
+ 	CHECK(Sdl_Choose_Present_Mode(true, false) == SDL_GPU_PRESENTMODE_VSYNC);
+ 	CHECK(Sdl_Choose_Present_Mode(true, true) == SDL_GPU_PRESENTMODE_VSYNC);
+ 	CHECK(Sdl_Choose_Present_Mode(false, false) == SDL_GPU_PRESENTMODE_VSYNC);
+@@ -7131,27 +7143,34 @@ int main()
+ 	}, applied));
+ 	CHECK(attempts.size() == 1 && attempts[0] == SDL_GPU_PRESENTMODE_VSYNC
+ 		&& applied == SDL_GPU_PRESENTMODE_MAILBOX);
+-	if (failures) return 1;
+-	if (!SDL_Init(SDL_INIT_VIDEO)) {
++	if (failures) return 1;	if (!SDL_Init(SDL_INIT_VIDEO)) {
  		printf("sdl_gpu_frame_selfcheck: SKIP - SDL_Init: %s\n", SDL_GetError());
  		return 77;
  	}
@@ -869,7 +918,13 @@ index 984fb0ca..b0cb51c4 100644
 +	ZH_CRUMB("create-ok");
  	printf("sdl_gpu_frame_selfcheck: %s\n", SDL_GetGPUDeviceDriver(frame->Device()));
 +	ZH_CRUMB("check-begin: colour-only");
- 	check_colour_only_target(frame);
+ 	// An offscreen frame has no swapchain: VSync changes must neither claim a
+ 	// window nor enable or change the independent offscreen presentation pacer.
+ 	CHECK(frame->Configure_Presentation(false) && !frame->Using_VSync());
+ 	CHECK(frame->Configure_Presentation(true) && !frame->Using_VSync());
+-	CHECK(!frame->Offscreen_Presents());
+-	check_colour_only_target(frame);
++	CHECK(!frame->Offscreen_Presents());	check_colour_only_target(frame);
 +	ZH_CRUMB("check-ok: colour-only");
 +	ZH_CRUMB("check-begin: scene-depth");
  	check_scene_depth_snapshot(frame);
@@ -880,7 +935,7 @@ index 984fb0ca..b0cb51c4 100644
  	check_gpu_fft_quality_switch(frame);
  	check_gpu_water_opaque_alpha(frame);
  	check_gpu_water_vertex_uniform_order(frame);
-@@ -7071,6 +7092,7 @@ int main()
+@@ -7207,6 +7226,7 @@ int main()
  	check_sun_depth_target(frame);
  #endif
  
@@ -888,7 +943,7 @@ index 984fb0ca..b0cb51c4 100644
  	// A colour clear: D3DCOLOR 0x80402010 is A 0x80, R 0x40, G 0x20, B 0x10.
  	frame->Clear_Back_Buffer(true, true, true, 0x80402010u, 1.0f, 0);
  	std::vector<uint8_t> pixels;
-@@ -7197,6 +7219,7 @@ int main()
+@@ -7350,6 +7370,7 @@ int main()
  	SDL_ReleaseGPUTexture(frame->Device(), target);
  	delete frame;
  	SDL_Quit();
