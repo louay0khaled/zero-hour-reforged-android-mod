@@ -216,6 +216,16 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c4-game-library.patch"
           grep -q "add_library(rfx_game SHARED" "$SRC/GeneralsMD/Code/CMakeLists.txt"
           grep -q "zh_c4_force_pic" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          # Frame-defs supplement (2026-11-29, fork run #1 fix): the shipped
+          # c4 declares and calls SdlGpuFrame::Release_Post_Pipelines,
+          # Record_Bring_Down and Record_Batch_Range but defines none of
+          # them -- the selfcheck gate died on the three undefined symbols
+          # after the engines had already built.  This patch adds the
+          # definitions (and the ranged Record_Passes they need).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c4-frame-defs.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c4-frame-defs.patch"
+          grep -q "void SdlGpuFrame::Release_Post_Pipelines" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "bool SdlGpuFrame::Record_Batch_Range" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
