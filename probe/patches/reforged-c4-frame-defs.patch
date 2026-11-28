@@ -1,5 +1,5 @@
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index 8106ed4..635f569 100644
+index 8106ed4..50ca281 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 @@ -2434,6 +2434,53 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
@@ -56,10 +56,46 @@ index 8106ed4..635f569 100644
  void SdlGpuFrame::Release_Targets()
  {
  	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
-@@ -3465,6 +3512,20 @@ bool SdlGpuFrame::Capture_Front_Now()
+@@ -3465,6 +3512,56 @@ bool SdlGpuFrame::Capture_Front_Now()
  	return ok;
  }
  
++void SdlGpuFrame::Fill_Pass_Constants(float * constants, unsigned int source_width, unsigned int source_height,
++	float blur_x, float blur_y, const SdlPostParameters & parameters, bool ungraded) const
++{
++	memset(constants, 0, 52 * sizeof(float));
++	const float width = (float)source_width;
++	const float height = (float)source_height;
++	// TexelSize: one over the sampled texture's size, and its size.
++	constants[0] = 1.0f / width;
++	constants[1] = 1.0f / height;
++	constants[2] = width;
++	constants[3] = height;
++	// BlurDirection: this pass's blur step, in source texels; zero but for a blur.
++	constants[4] = blur_x;
++	constants[5] = blur_y;
++	// Tuning: the bloom threshold and intensity as stored, then the fork's knees.
++	constants[8] = parameters.BloomThreshold;
++	constants[9] = parameters.BloomIntensity;
++	constants[10] = POST_TONE_CURVE_KNEE;
++	constants[11] = POST_BLOOM_KNEE;
++	// WarpInfo: no warps -- they cannot be handed over yet (their setter's caller is
++	// behind the present gate) -- and the frame's aspect, as Draw_Pass writes it.
++	constants[12] = 0.0f;
++	constants[13] = (height > 0.0f) ? width / height : 1.0f;
++	// WarpCentre and WarpRing (16..47) stay zero.
++	// Grade: the game's amount (zero when ungraded), then the fork's constants.
++	constants[48] = ungraded ? 0.0f : parameters.GradeAmount;
++	constants[49] = POST_GRADE_CONTRAST;
++	constants[50] = POST_GRADE_SATURATION;
++	constants[51] = POST_GRADE_SPLIT;
++}
++
++void SdlGpuFrame::Fill_Post_Constants(float * constants, const SdlPostParameters & parameters, bool ungraded) const
++{
++	Fill_Pass_Constants(constants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, ungraded);
++}
++
 +void SdlGpuFrame::Record_Bring_Down()
 +{
 +	Command command;
