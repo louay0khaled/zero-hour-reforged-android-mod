@@ -2717,6 +2717,56 @@ final class HdTextures {
             "6647bb2e0cbaaba46a0c4345245303abe8603723932e6b0642e100e508a81f2d"),
     };
 
+    static final Pack[] UNIT_PACKS = {
+        new Pack("ReforgedChina.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedChina.big",
+            443055048L,
+            "6352e286f37da961724fa3d9d04d4a80d496349120a814b5d73012e1c154997d"),
+        new Pack("ReforgedGLA.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedGLA.big",
+            477024071L,
+            "2bf77e9afcd829496ff6928eac839d0534757591c3ec381eeed76b5d5eed661f"),
+        new Pack("ReforgedTurkiye.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedTurkiye.big",
+            494805091L,
+            "e6170164f8966fee67e377ebecffa37b787c310a653cb6684cd9cabacdf70f2f"),
+        new Pack("ReforgedUSA.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedUSA.big",
+            363551284L,
+            "38cd5b784b06db78b6e299e62ea0b529c7d3ac778c5e9f26f93df643df8bfcab"),
+    };
+
+    static final Pack[] MAP_PACKS = {
+        new Pack("ReforgedNeutralA.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralA.big",
+            797092294L,
+            "4cd6171f90103a70114820515ec90a52f86e799d51140768d39d586ea770cecf"),
+        new Pack("ReforgedNeutralB.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralB.big",
+            1233687752L,
+            "db27e1fb75f0d592955dad0d5bc21f167bb3370130390000c29a958ef57c5888"),
+        new Pack("ReforgedNeutralC.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralC.big",
+            1244421459L,
+            "67bc049d1085c0c42908ee5c935769aaeeff88aecd85c9b05cde177d5b9642a8"),
+        new Pack("ReforgedNeutralD.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralD.big",
+            1164755320L,
+            "ce412bc38370a448e443adacedf3e0e9db814bcd195b06f98fb74d8208389837"),
+        new Pack("ReforgedNeutralE.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralE.big",
+            1126858872L,
+            "a2bfa55158cf76397c6f851f9963cfca5034ea3db40d19c753223c729271daa8"),
+        new Pack("ReforgedNeutralF.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralF.big",
+            985174054L,
+            "450293e04a96024e5fcbb1c25458bbfe6b8ece881c6aaad7853d7771e273767a"),
+        new Pack("ReforgedNeutralG.big",
+            "https://zerohour.gg/gzhr/game/v4.3.2/ReforgedNeutralG.big",
+            991787911L,
+            "a92ffa72fad6ca1d128ba9eb6d90804a5380fb8050d374f0b4b56643f385bf4b"),
+    };
+
     static final class Cancelled extends IOException {
         Cancelled() { super("cancelled"); }
     }
@@ -2761,22 +2811,70 @@ final class HdTextures {
     /** Blocking; call from a worker thread. Throws on any failure;
      *  a cancelled run keeps its .part files for the next resume. */
     static void downloadAll(File dir, Listener l) throws IOException {
-        long total = totalSize();
-        long need = missingBytes(dir);
+        downloadGroups(dir, new Pack[][] { PACKS }, l);
+    }
+
+    // v1.31 completion: the launcher's other two add-on groups ride
+    // the same downloader -- the detailed unit/building models and
+    // the detailed map/civilian models (which require the units).
+    static final Pack[][] GROUPS = { PACKS, UNIT_PACKS, MAP_PACKS };
+
+    static boolean allInstalled(File dir, Pack[] packs) {
+        if (dir == null) return false;
+        for (Pack pk : packs) {
+            if (!fileOk(dir, pk)) return false;
+        }
+        return true;
+    }
+
+    static long totalSize(Pack[] packs) {
+        long t = 0;
+        for (Pack pk : packs) t += pk.size;
+        return t;
+    }
+
+    private static long missingBytes(File dir, Pack[][] groups) {
+        long t = 0;
+        for (Pack[] packs : groups) {
+            for (Pack pk : packs) {
+                if (!fileOk(dir, pk)) t += pk.size;
+            }
+        }
+        return t;
+    }
+
+    /** Blocking; call from a worker thread. Downloads every pack of
+     *  every given group, in order, with one combined progress. */
+    static void downloadGroups(File dir, Pack[][] groups, Listener l)
+            throws IOException {
+        long total = 0;
+        for (Pack[] packs : groups) total += totalSize(packs);
+        long need = missingBytes(dir, groups);
         if (need > 0 && dir.getUsableSpace() < need + 67108864L) {
             throw new IOException("space");
         }
         long doneBase = 0;
-        for (Pack pk : PACKS) {
-            if (fileOk(dir, pk)) {
+        for (Pack[] packs : groups) {
+            for (Pack pk : packs) {
+                if (fileOk(dir, pk)) {
+                    doneBase += pk.size;
+                    l.onProgress(doneBase, total);
+                    continue;
+                }
+                downloadOne(dir, pk, doneBase, total, l);
                 doneBase += pk.size;
                 l.onProgress(doneBase, total);
-                continue;
             }
-            downloadOne(dir, pk, doneBase, total, l);
-            doneBase += pk.size;
-            l.onProgress(doneBase, total);
         }
+    }
+
+    static int deleteAll(File dir, Pack[] packs) {
+        int n = 0;
+        for (Pack pk : packs) {
+            if (new File(dir, pk.name).delete()) n++;
+            new File(dir, pk.name + ".part").delete();
+        }
+        return n;
     }
 
     private static void downloadOne(File dir, Pack pk, long doneBase,
@@ -2931,49 +3029,141 @@ edit(SETUP, [
                 buildLogSettingsSection(page);'''),
     # 15b) the card builder + download/delete handlers, before tabTitle()
     ('''    private int tabTitle(int tab) {''',
-     '''    // v1.31: the HD textures card. The two official archives are
-    // far too heavy for the APK, so they are the player's own
-    // optional download (HdTextures): one tap, a progress dialog,
-    // the channel hash verified, and the engine picks the files up
-    // from the game folder on its next launch by itself.
+     '''    // v1.31: the official add-on cards. The archives are far too
+    // heavy for the APK, so each group is the player's own optional
+    // download (HdTextures): one tap, a progress dialog, the channel
+    // hash verified, and the engine picks the files up from the game
+    // folder on its next launch by itself. Three groups, as on the
+    // project's own launcher: the HD textures, the detailed unit and
+    // building models, and the detailed map and civilian models
+    // (which require the unit models).
     private android.app.AlertDialog mHdDialog;
     private android.widget.ProgressBar mHdBar;
     private android.widget.TextView mHdPct;
     private volatile boolean mHdCancel;
 
     private void buildHdTexturesSection(LinearLayout page) {
+        buildPackCard(page, 0);
+        buildPackCard(page, 1);
+        buildPackCard(page, 2);
+    }
+
+    private int packTitleRes(int g) {
+        return g == 1 ? R.string.setup_card_hd_units
+            : g == 2 ? R.string.setup_card_hd_maps
+            : R.string.setup_card_hd_textures;
+    }
+
+    private int packDescRes(int g) {
+        return g == 1 ? R.string.setup_units_desc
+            : g == 2 ? R.string.setup_maps_desc
+            : R.string.setup_hd_desc;
+    }
+
+    private int packDownloadRes(int g) {
+        return g == 1 ? R.string.setup_units_download
+            : g == 2 ? R.string.setup_maps_download
+            : R.string.setup_hd_download;
+    }
+
+    private int packDeleteRes(int g) {
+        return g == 1 ? R.string.setup_units_delete
+            : g == 2 ? R.string.setup_maps_delete
+            : R.string.setup_hd_delete;
+    }
+
+    private int packInstalledRes(int g) {
+        return g == 1 ? R.string.setup_units_installed
+            : g == 2 ? R.string.setup_maps_installed
+            : R.string.setup_hd_installed;
+    }
+
+    private int packConfirmTitleRes(int g) {
+        return g == 1 ? R.string.setup_units_confirm_title
+            : g == 2 ? R.string.setup_maps_confirm_title
+            : R.string.setup_hd_confirm_title;
+    }
+
+    private int packConfirmMsgRes(int g) {
+        return g == 1 ? R.string.setup_units_confirm_msg
+            : g == 2 ? R.string.setup_maps_confirm_msg
+            : R.string.setup_hd_confirm_msg;
+    }
+
+    private int packProgressRes(int g) {
+        return g == 1 ? R.string.setup_units_progress
+            : g == 2 ? R.string.setup_maps_progress
+            : R.string.setup_hd_progress;
+    }
+
+    private int packDoneRes(int g) {
+        return g == 1 ? R.string.setup_units_done
+            : g == 2 ? R.string.setup_maps_done
+            : R.string.setup_hd_done;
+    }
+
+    private int packDeleteTitleRes(int g) {
+        return g == 1 ? R.string.setup_units_delete_title
+            : g == 2 ? R.string.setup_maps_delete_title
+            : R.string.setup_hd_delete_title;
+    }
+
+    private int packDeleteMsgRes(int g) {
+        return g == 1 ? R.string.setup_units_delete_msg
+            : g == 2 ? R.string.setup_maps_delete_msg
+            : R.string.setup_hd_delete_msg;
+    }
+
+    private int packDeletedRes(int g) {
+        return g == 1 ? R.string.setup_units_deleted
+            : g == 2 ? R.string.setup_maps_deleted
+            : R.string.setup_hd_deleted;
+    }
+
+    private void buildPackCard(LinearLayout page, final int g) {
         LinearLayout card = UiKit.card(page);
         UiKit.sectionHeader(card, R.drawable.ic_gzh_display,
-            getString(R.string.setup_card_hd_textures), true);
-        UiKit.supporting(card, getString(R.string.setup_hd_desc));
+            getString(packTitleRes(g)), true);
+        UiKit.supporting(card, getString(packDescRes(g)));
         java.io.File dir = HdTextures.gameDir(this);
         if (dir == null) {
             UiKit.helpText(card, getString(R.string.setup_hd_no_folder));
             return;
         }
-        if (HdTextures.allInstalled(dir)) {
-            UiKit.helpText(card, getString(R.string.setup_hd_installed));
+        if (HdTextures.allInstalled(dir, HdTextures.GROUPS[g])) {
+            UiKit.helpText(card, getString(packInstalledRes(g)));
             UiKit.button(card, UiKit.BTN_OUTLINE, R.drawable.ic_gzh_display,
-                getString(R.string.setup_hd_delete), this::onDeleteHdTextures);
+                getString(packDeleteRes(g)), () -> onDeletePack(g));
         } else {
             UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_display,
-                getString(R.string.setup_hd_download), this::onDownloadHdTextures);
+                getString(packDownloadRes(g)), () -> onDownloadPack(g));
         }
     }
 
-    private void onDownloadHdTextures() {
+    private void onDownloadPack(final int g) {
         final java.io.File dir = HdTextures.gameDir(this);
         if (dir == null) return;
+        int msgRes = packConfirmMsgRes(g);
+        if (g == 2 && !HdTextures.allInstalled(dir, HdTextures.GROUPS[1])) {
+            msgRes = R.string.setup_maps_confirm_msg_with_units;
+        }
         new android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.setup_hd_confirm_title)
-            .setMessage(R.string.setup_hd_confirm_msg)
+            .setTitle(packConfirmTitleRes(g))
+            .setMessage(msgRes)
             .setNegativeButton(R.string.common_cancel, null)
-            .setPositiveButton(R.string.setup_hd_download, (d, w) ->
-                startHdDownload(dir))
+            .setPositiveButton(packDownloadRes(g), (d, w) ->
+                startPackDownload(dir, g))
             .show();
     }
 
-    private void startHdDownload(final java.io.File dir) {
+    private void startPackDownload(final java.io.File dir, final int g) {
+        // The map models ride on the unit models (their requirement):
+        // when those are missing, one run fetches both groups.
+        final HdTextures.Pack[][] groups =
+            (g == 2 && !HdTextures.allInstalled(dir, HdTextures.GROUPS[1]))
+                ? new HdTextures.Pack[][] {
+                    HdTextures.GROUPS[1], HdTextures.GROUPS[2] }
+                : new HdTextures.Pack[][] { HdTextures.GROUPS[g] };
         mHdCancel = false;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2988,7 +3178,7 @@ edit(SETUP, [
         mHdPct.setText("0%");
         box.addView(mHdPct);
         mHdDialog = new android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.setup_hd_progress)
+            .setTitle(packProgressRes(g))
             .setView(box)
             .setNegativeButton(R.string.common_cancel, (d, w) -> mHdCancel = true)
             .setCancelable(false)
@@ -2996,7 +3186,7 @@ edit(SETUP, [
         new Thread(() -> {
             String error = null;
             try {
-                HdTextures.downloadAll(dir, new HdTextures.Listener() {
+                HdTextures.downloadGroups(dir, groups, new HdTextures.Listener() {
                     @Override public void onProgress(long done, long total) {
                         final int pct = total > 0
                             ? (int) (done * 100 / total) : 0;
@@ -3015,11 +3205,11 @@ edit(SETUP, [
                 error = e.getMessage();
             }
             final String err = error;
-            runOnUiThread(() -> finishHdDownload(err));
+            runOnUiThread(() -> finishPackDownload(g, err));
         }).start();
     }
 
-    private void finishHdDownload(String error) {
+    private void finishPackDownload(int g, String error) {
         if (mHdDialog != null) {
             mHdDialog.dismiss();
             mHdDialog = null;
@@ -3028,7 +3218,7 @@ edit(SETUP, [
         mHdPct = null;
         if (error == null) {
             android.widget.Toast.makeText(this,
-                R.string.setup_hd_done, android.widget.Toast.LENGTH_LONG).show();
+                packDoneRes(g), android.widget.Toast.LENGTH_LONG).show();
         } else if ("cancelled".equals(error)) {
             // Silent: the partial files stay and the next run resumes.
         } else if ("space".equals(error)) {
@@ -3040,17 +3230,27 @@ edit(SETUP, [
         }
     }
 
-    private void onDeleteHdTextures() {
+    private void onDeletePack(final int g) {
         final java.io.File dir = HdTextures.gameDir(this);
         if (dir == null) return;
+        // The map models require the unit models: deleting the units
+        // while the maps are in takes the maps out with them.
+        final boolean withMaps = g == 1
+            && HdTextures.allInstalled(dir, HdTextures.GROUPS[2]);
+        int msgRes = withMaps
+            ? R.string.setup_units_delete_msg_with_maps
+            : packDeleteMsgRes(g);
         new android.app.AlertDialog.Builder(this)
-            .setTitle(R.string.setup_hd_delete_title)
-            .setMessage(R.string.setup_hd_delete_msg)
+            .setTitle(packDeleteTitleRes(g))
+            .setMessage(msgRes)
             .setNegativeButton(R.string.common_cancel, null)
-            .setPositiveButton(R.string.setup_hd_delete, (d, w) -> {
-                HdTextures.deleteAll(dir);
+            .setPositiveButton(packDeleteRes(g), (d, w) -> {
+                if (withMaps) {
+                    HdTextures.deleteAll(dir, HdTextures.GROUPS[2]);
+                }
+                HdTextures.deleteAll(dir, HdTextures.GROUPS[g]);
                 android.widget.Toast.makeText(this,
-                    R.string.setup_hd_deleted,
+                    packDeletedRes(g),
                     android.widget.Toast.LENGTH_LONG).show();
             })
             .show();
@@ -3094,6 +3294,64 @@ HD_STRINGS_AR = [
     ('setup_hd_delete_msg', 'تُحذف الحزمتان (نحو 1.3 غيغابايت) من مجلد اللعبة. يمكنك تنزيلهما مجددًا في أي وقت.'),
     ('setup_hd_deleted', 'حُذفت الخامات عالية الجودة'),
 ]
+
+HD_STRINGS_EN2 = [
+    ('setup_card_hd_units', 'Detailed unit models'),
+    ('setup_units_desc', 'The official Reforged rebuilt models for every unit and building of the four sides (optional). Downloaded once into the game folder and active from the next launch. About 1.8 GB in total -- Wi-Fi is recommended.'),
+    ('setup_units_download', 'Download the models'),
+    ('setup_units_delete', 'Delete the models'),
+    ('setup_units_installed', 'Downloaded and ready -- active from the next launch.'),
+    ('setup_units_confirm_title', 'Download the unit models?'),
+    ('setup_units_confirm_msg', 'Four files (about 1.8 GB) are downloaded from the project channel and saved into the game folder. A stopped download resumes where it left off.'),
+    ('setup_units_progress', 'Downloading the unit models'),
+    ('setup_units_done', 'Download complete -- the unit models are active from the next launch'),
+    ('setup_units_delete_title', 'Delete the unit models?'),
+    ('setup_units_delete_msg', 'The four packs (about 1.8 GB) are removed from the game folder. You can download them again any time.'),
+    ('setup_units_delete_msg_with_maps', 'The unit models are removed -- and the map models with them, since those need the units. You can download them again any time.'),
+    ('setup_units_deleted', 'The unit models were deleted'),
+    ('setup_card_hd_maps', 'Detailed map models'),
+    ('setup_maps_desc', 'The official Reforged detailed map and civilian models (optional). They need the unit models above. Downloaded once into the game folder and active from the next launch. About 7.5 GB in total -- Wi-Fi is recommended.'),
+    ('setup_maps_download', 'Download the models'),
+    ('setup_maps_delete', 'Delete the models'),
+    ('setup_maps_installed', 'Downloaded and ready -- active from the next launch.'),
+    ('setup_maps_confirm_title', 'Download the map models?'),
+    ('setup_maps_confirm_msg', 'Seven files (about 7.5 GB) are downloaded from the project channel and saved into the game folder. A stopped download resumes where it left off.'),
+    ('setup_maps_confirm_msg_with_units', 'The map models need the unit models, so those come first: eleven files (about 9.3 GB in total) are downloaded from the project channel and saved into the game folder. A stopped download resumes where it left off.'),
+    ('setup_maps_progress', 'Downloading the map models'),
+    ('setup_maps_done', 'Download complete -- the map models are active from the next launch'),
+    ('setup_maps_delete_title', 'Delete the map models?'),
+    ('setup_maps_delete_msg', 'The seven packs (about 7.5 GB) are removed from the game folder. The unit models stay. You can download them again any time.'),
+    ('setup_maps_deleted', 'The map models were deleted'),
+]
+HD_STRINGS_AR2 = [
+    ('setup_card_hd_units', 'نماذج الوحدات المفصّلة'),
+    ('setup_units_desc', 'نماذج Reforged الرسمية المعاد بناؤها لكل وحدة وبناء من الجيوش الأربعة (اختياري). تُنزّل مرة واحدة داخل مجلد اللعبة وتعمل من التشغيل القادم. الحجم الكلي نحو 1.8 غيغابايت -- يُفضّل Wi-Fi.'),
+    ('setup_units_download', 'تنزيل النماذج'),
+    ('setup_units_delete', 'حذف النماذج'),
+    ('setup_units_installed', 'منزّلة وجاهزة -- تعمل من التشغيل القادم.'),
+    ('setup_units_confirm_title', 'تنزيل نماذج الوحدات؟'),
+    ('setup_units_confirm_msg', 'يُنزّل أربعة ملفات (نحو 1.8 غيغابايت) من قناة المشروع الرسمية وتُحفظ في مجلد اللعبة. التنزيل المتوقف يُستأنف من حيث توقّف.'),
+    ('setup_units_progress', 'جارٍ تنزيل نماذج الوحدات'),
+    ('setup_units_done', 'اكتمل التنزيل -- النماذج تعمل من التشغيل القادم'),
+    ('setup_units_delete_title', 'حذف نماذج الوحدات؟'),
+    ('setup_units_delete_msg', 'تُحذف الحزم الأربع (نحو 1.8 غيغابايت) من مجلد اللعبة. يمكنك تنزيلها مجددًا في أي وقت.'),
+    ('setup_units_delete_msg_with_maps', 'تُحذف نماذج الوحدات -- ومعها نماذج الخرائط، لأن تلك تحتاج الوحدات. يمكنك تنزيلها مجددًا في أي وقت.'),
+    ('setup_units_deleted', 'حُذفت نماذج الوحدات'),
+    ('setup_card_hd_maps', 'نماذج الخرائط المفصّلة'),
+    ('setup_maps_desc', 'نماذج الخرائط والمدنيين المفصّلة الرسمية من Reforged (اختياري). تحتاج نماذج الوحدات أعلاه. تُنزّل مرة واحدة داخل مجلد اللعبة وتعمل من التشغيل القادم. الحجم الكلي نحو 7.5 غيغابايت -- يُفضّل Wi-Fi.'),
+    ('setup_maps_download', 'تنزيل النماذج'),
+    ('setup_maps_delete', 'حذف النماذج'),
+    ('setup_maps_installed', 'منزّلة وجاهزة -- تعمل من التشغيل القادم.'),
+    ('setup_maps_confirm_title', 'تنزيل نماذج الخرائط؟'),
+    ('setup_maps_confirm_msg', 'يُنزّل سبعة ملفات (نحو 7.5 غيغابايت) من قناة المشروع الرسمية وتُحفظ في مجلد اللعبة. التنزيل المتوقف يُستأنف من حيث توقّف.'),
+    ('setup_maps_confirm_msg_with_units', 'نماذج الخرائط تحتاج نماذج الوحدات، فتلك تأتي أولًا: يُنزّل أحد عشر ملفًا (نحو 9.3 غيغابايت بالمجموع) من قناة المشروع الرسمية وتُحفظ في مجلد اللعبة. التنزيل المتوقف يُستأنف من حيث توقّف.'),
+    ('setup_maps_progress', 'جارٍ تنزيل نماذج الخرائط'),
+    ('setup_maps_done', 'اكتمل التنزيل -- النماذج تعمل من التشغيل القادم'),
+    ('setup_maps_delete_title', 'حذف نماذج الخرائط؟'),
+    ('setup_maps_delete_msg', 'تُحذف الحزم السبع (نحو 7.5 غيغابايت) من مجلد اللعبة. نماذج الوحدات تبقى. يمكنك تنزيلها مجددًا في أي وقت.'),
+    ('setup_maps_deleted', 'حُذفت نماذج الخرائط'),
+]
+
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
     s = open(strings_xml, encoding='utf-8').read()
@@ -3109,7 +3367,7 @@ for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))
     is_ar = os.path.basename(os.path.dirname(strings_xml)) == 'values-ar'
     block = ''.join(
         f'\n    <string name="{name}">{runlog_escape(text)}</string>'
-        for name, text in (HD_STRINGS_AR if is_ar else HD_STRINGS_EN))
+        for name, text in (HD_STRINGS_AR + HD_STRINGS_AR2 if is_ar else HD_STRINGS_EN + HD_STRINGS_EN2))
     s = s.replace(anchor, anchor + block, 1)
     open(strings_xml, 'w', encoding='utf-8').write(s)
     count += 1
