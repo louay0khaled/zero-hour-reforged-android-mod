@@ -353,3 +353,57 @@ index 5779ef8..39546d7 100644
  	const char *directory = "/System/Library/Fonts/Supplemental/";
  	if (bold && s.macBold != NULL && fileExists( (std::string( directory ) + s.macBold).c_str() ))
  	{
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp b/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
+index 128e80d..8d134cb 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
+@@ -17,8 +17,8 @@
+ */
+ 
+ 
+-#include "Common/SimplePlayer.h"
+-#include "Common/URLLaunch.h"
++#include "Common/simpleplayer.h"
++#include "Common/urllaunch.h"
+ 
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp b/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
+index 3e01f13..2abe264 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
+@@ -17,7 +17,7 @@
+ */
+ 
+ 
+-#include "Common/URLLaunch.h"
++#include "Common/urllaunch.h"
+ 
+ #define FILE_PREFIX     L"file://"
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
+index de06c87..eec972e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
+@@ -33,7 +33,7 @@
+ #include "Common/Player.h"
+ #include "Common/PlayerList.h"
+ #include "Common/RandomValue.h"
+-#include "Common/Scorekeeper.h"
++#include "Common/ScoreKeeper.h"
+ #include "GameClient/Shell.h"
+ #include "GameClient/GameText.h"
+ #include "GameNetwork/GameSpy/PeerDefs.h"
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
+index 42d31ff..cc40dde 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
+@@ -29,7 +29,7 @@
+ // reaches both the Direct3D 11 frame and -d3d9.
+ 
+ #include "Common/FileSystem.h"
+-#include "Common/File.h"
++#include "Common/file.h"
+ #include "Common/GameCommon.h"
+ #include "Common/GameEngine.h"
+ #include "Common/GlobalData.h"
