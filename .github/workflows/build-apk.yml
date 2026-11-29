@@ -226,6 +226,11 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c4-frame-defs.patch"
           grep -q "void SdlGpuFrame::Release_Post_Pipelines" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
           grep -q "bool SdlGpuFrame::Record_Batch_Range" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          grep -q "void SdlGpuFrame::Fill_Post_Constants" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          # The same supplement also splits c4's one glued preprocessor line
+          # in glyphrasteriser.cpp ("}#else" -- run #3's rfx_game compile
+          # failure); assert the glued form is gone after applying it.
+          ! grep -q "}#else" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
