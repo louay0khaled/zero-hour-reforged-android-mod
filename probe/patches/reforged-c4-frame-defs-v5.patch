@@ -1,0 +1,2655 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 8106ed4..fe35b73 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -23,6 +23,9 @@
+ #include "SdlPresentMode.h"
+ #include "sdl3shadercompile.h"
+ #include "SdlPostTier.h"
++#include "SdlPostChainPlan.h"
++#include "SdlPostBloomPlan.h"
++#include "SdlGpuIdentity.h"
+ #include "Platform/WaterFftSpectrum.h"
+ #include "Platform/WaterPerformanceSettings.h"
+ 
+@@ -2434,6 +2437,53 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
+ 	return true;
+ }
+ 
++void SdlGpuFrame::Release_Post_Pipelines()
++{
++	if (GpuDevice == NULL) {
++		return;
++	}
++	if (PostTonePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostTonePipeline);
++	if (PostToneWidePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostToneWidePipeline);
++	if (PostCopyPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostCopyPipeline);
++	if (PostVertex != NULL) SDL_ReleaseGPUShader(GpuDevice, PostVertex);
++	if (PostTonePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostTonePixel);
++	if (PostToneWidePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostToneWidePixel);
++	if (PostCopyPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostCopyPixel);
++	if (PostSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PostSampler);
++	if (PostBloomExtractPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostBloomExtractPipeline);
++	if (PostBloomBlurPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostBloomBlurPipeline);
++	if (PostBloomCompositePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostBloomCompositePipeline);
++	if (PostBloomCompositeWidePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostBloomCompositeWidePipeline);
++	if (PostFxaaPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostFxaaPipeline);
++	if (PostSharpenPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostSharpenPipeline);
++	if (PostAoScenePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostAoScenePipeline);
++	if (PostAoScenePipeline8 != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostAoScenePipeline8);
++	if (PostAoPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostAoPipeline);
++	if (PostHazePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostHazePipeline);
++	if (PostHazePipeline8 != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, PostHazePipeline8);
++	if (PostBloomExtractPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostBloomExtractPixel);
++	if (PostBloomBlurPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostBloomBlurPixel);
++	if (PostBloomCompositePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostBloomCompositePixel);
++	if (PostBloomCompositeWidePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostBloomCompositeWidePixel);
++	if (PostFxaaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostFxaaPixel);
++	if (PostSharpenPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostSharpenPixel);
++	if (PostAoScenePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostAoScenePixel);
++	if (PostAoPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostAoPixel);
++	if (PostHazePixel != NULL) SDL_ReleaseGPUShader(GpuDevice, PostHazePixel);
++	PostTonePipeline = PostToneWidePipeline = PostCopyPipeline = NULL;
++	PostVertex = PostTonePixel = PostToneWidePixel = PostCopyPixel = NULL;
++	PostSampler = NULL;
++	PostBloomExtractPipeline = PostBloomBlurPipeline = NULL;
++	PostBloomCompositePipeline = PostBloomCompositeWidePipeline = NULL;
++	PostBloomExtractPixel = PostBloomBlurPixel = NULL;
++	PostBloomCompositePixel = PostBloomCompositeWidePixel = NULL;
++	PostFxaaPipeline = PostSharpenPipeline = NULL;
++	PostFxaaPixel = PostSharpenPixel = NULL;
++	PostAoScenePipeline = PostAoScenePipeline8 = PostAoPipeline = NULL;
++	PostHazePipeline = PostHazePipeline8 = NULL;
++	PostAoScenePixel = PostAoPixel = PostHazePixel = NULL;
++}
++
+ void SdlGpuFrame::Release_Targets()
+ {
+ 	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
+@@ -3465,6 +3515,56 @@ bool SdlGpuFrame::Capture_Front_Now()
+ 	return ok;
+ }
+ 
++void SdlGpuFrame::Fill_Pass_Constants(float * constants, unsigned int source_width, unsigned int source_height,
++	float blur_x, float blur_y, const SdlPostParameters & parameters, bool ungraded) const
++{
++	memset(constants, 0, 52 * sizeof(float));
++	const float width = (float)source_width;
++	const float height = (float)source_height;
++	// TexelSize: one over the sampled texture's size, and its size.
++	constants[0] = 1.0f / width;
++	constants[1] = 1.0f / height;
++	constants[2] = width;
++	constants[3] = height;
++	// BlurDirection: this pass's blur step, in source texels; zero but for a blur.
++	constants[4] = blur_x;
++	constants[5] = blur_y;
++	// Tuning: the bloom threshold and intensity as stored, then the fork's knees.
++	constants[8] = parameters.BloomThreshold;
++	constants[9] = parameters.BloomIntensity;
++	constants[10] = POST_TONE_CURVE_KNEE;
++	constants[11] = POST_BLOOM_KNEE;
++	// WarpInfo: no warps -- they cannot be handed over yet (their setter's caller is
++	// behind the present gate) -- and the frame's aspect, as Draw_Pass writes it.
++	constants[12] = 0.0f;
++	constants[13] = (height > 0.0f) ? width / height : 1.0f;
++	// WarpCentre and WarpRing (16..47) stay zero.
++	// Grade: the game's amount (zero when ungraded), then the fork's constants.
++	constants[48] = ungraded ? 0.0f : parameters.GradeAmount;
++	constants[49] = POST_GRADE_CONTRAST;
++	constants[50] = POST_GRADE_SATURATION;
++	constants[51] = POST_GRADE_SPLIT;
++}
++
++void SdlGpuFrame::Fill_Post_Constants(float * constants, const SdlPostParameters & parameters, bool ungraded) const
++{
++	Fill_Pass_Constants(constants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, ungraded);
++}
++
++void SdlGpuFrame::Record_Bring_Down()
++{
++	Command command;
++	memset(&command, 0, sizeof(command));
++	command.IsPostComposite = true;
++	command.PostWide = false;
++	command.PostCopy = !PostFloatScene;
++	const SdlPostParameters none = { 0.0f, 0.0f, 1.0f, 0, 0.0f, false };
++	Fill_Post_Constants(command.PostConstants, none, true);
++	Invalidate_Water_Snapshots(BackBuffer, NULL);
++	Commands.push_back(command);
++	PostResolved = true;
++}
++
+ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+ {
+ 	Refresh_Water_Snapshots();
+@@ -3750,3 +3850,2202 @@ void SdlGpuFrame::Release_Owner_Hooks_For_Teardown()
+ 		}
+ 	}
+ 	NativeOwnerHooks.erase(this);}
++
++static void Fill_Occlusion_Tuning(float * constants)
++{
++	constants[8] = 1.0f;		// NearPlane
++	constants[9] = 1200.0f;		// FarPlane
++	constants[10] = 14.0f;		// AO_RADIUS
++	constants[11] = 26.0f;		// AO_SPREAD
++}
++
++bool SdlGpuFrame::Create_Post_Pipelines()
++{
++	if (PostTonePipeline != NULL && PostToneWidePipeline != NULL && PostCopyPipeline != NULL
++		&& PostSampler != NULL) {
++		return true;
++	}
++	std::string log;
++	if (PostVertex == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_VERTEX_HLSL, true, spirv, log)
++			|| (PostVertex = SDL3_Create_Shader(GpuDevice, spirv, true, log)) == NULL) {
++			fprintf(stderr, "post: the composite's vertex program: %s\n", log.c_str());
++			return false;
++		}
++	}
++	struct PostBuild { SDL_GPUShader ** Shader; SDL_GPUGraphicsPipeline ** Pipeline; const char * Source; const char * Name; };
++	const PostBuild builds[3] = {
++		{ &PostTonePixel, &PostTonePipeline, POST_TONE_HLSL, "tone" },
++		{ &PostToneWidePixel, &PostToneWidePipeline, POST_TONE_WIDE_HLSL, "tone (wide)" },
++		{ &PostCopyPixel, &PostCopyPipeline, POST_COPY_HLSL, "copy" },
++	};
++	for (int index = 0; index < 3; ++index) {
++		const PostBuild & build = builds[index];
++		if (*build.Shader == NULL) {
++			std::vector<unsigned char> spirv;
++			if (!SDL3_Compile_HLSL_To_SPIRV(build.Source, false, spirv, log)
++				|| (*build.Shader = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++				fprintf(stderr, "post: the composite's %s program: %s\n", build.Name, log.c_str());
++				return false;
++			}
++		}
++		if (*build.Pipeline == NULL) {
++			SDL_GPUColorTargetDescription target;
++			SDL_zero(target);
++			target.format = BACK_BUFFER_FORMAT;
++			SDL_GPUGraphicsPipelineCreateInfo info;
++			SDL_zero(info);
++			info.vertex_shader = PostVertex;
++			info.fragment_shader = *build.Shader;
++			info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++			info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++			info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++			info.target_info.color_target_descriptions = &target;
++			info.target_info.num_color_targets = 1;
++			*build.Pipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++			if (*build.Pipeline == NULL) {
++				fprintf(stderr, "post: the composite's %s pipeline: %s\n", build.Name, SDL_GetError());
++				return false;
++			}
++		}
++	}
++	if (PostSampler == NULL) {
++		// dx11post's pass sampler (its CreateSamplerState): linear, clamped.
++		SDL_GPUSamplerCreateInfo sampler;
++		SDL_zero(sampler);
++		sampler.min_filter = SDL_GPU_FILTER_LINEAR;
++		sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
++		sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
++		sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
++		sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
++		sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
++		PostSampler = SDL_CreateGPUSampler(GpuDevice, &sampler);
++		if (PostSampler == NULL) {
++			fprintf(stderr, "post: the composite's sampler: %s\n", SDL_GetError());
++			return false;
++		}
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_Bloom_Pipelines()
++{
++	if (PostBloomExtractPipeline != NULL && PostBloomBlurPipeline != NULL
++		&& PostBloomCompositePipeline != NULL && PostBloomCompositeWidePipeline != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; bloom is
++		// only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	struct BloomBuild { SDL_GPUShader ** Shader; SDL_GPUGraphicsPipeline ** Pipeline; const char * Source; const char * Name; unsigned int Format; };
++	const BloomBuild builds[4] = {
++		{ &PostBloomExtractPixel, &PostBloomExtractPipeline, POST_BLOOM_EXTRACT_HLSL, "bloom extract",
++			(unsigned int)SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT },
++		{ &PostBloomBlurPixel, &PostBloomBlurPipeline, POST_BLOOM_BLUR_HLSL, "bloom blur",
++			(unsigned int)SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT },
++		{ &PostBloomCompositePixel, &PostBloomCompositePipeline, POST_BLOOM_COMPOSITE_HLSL, "bloom composite",
++			(unsigned int)BACK_BUFFER_FORMAT },
++		{ &PostBloomCompositeWidePixel, &PostBloomCompositeWidePipeline, POST_BLOOM_COMPOSITE_WIDE_HLSL,
++			"bloom composite (wide)", (unsigned int)BACK_BUFFER_FORMAT },
++	};
++	std::string log;
++	for (int index = 0; index < 4; ++index) {
++		const BloomBuild & build = builds[index];
++		if (*build.Shader == NULL) {
++			std::vector<unsigned char> spirv;
++			if (!SDL3_Compile_HLSL_To_SPIRV(build.Source, false, spirv, log)
++				|| (*build.Shader = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++				fprintf(stderr, "post: the %s program: %s\n", build.Name, log.c_str());
++				return false;
++			}
++		}
++		if (*build.Pipeline == NULL) {
++			SDL_GPUColorTargetDescription target;
++			SDL_zero(target);
++			target.format = (SDL_GPUTextureFormat)build.Format;
++			SDL_GPUGraphicsPipelineCreateInfo info;
++			SDL_zero(info);
++			info.vertex_shader = PostVertex;
++			info.fragment_shader = *build.Shader;
++			info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++			info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++			info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++			info.target_info.color_target_descriptions = &target;
++			info.target_info.num_color_targets = 1;
++			*build.Pipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++			if (*build.Pipeline == NULL) {
++				fprintf(stderr, "post: the %s pipeline: %s\n", build.Name, SDL_GetError());
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++unsigned SdlGpuFrame::Create_Chain_Pipelines()
++{
++	struct ChainBuild {
++		SDL_GPUShader ** Shader;
++		SDL_GPUGraphicsPipeline ** Pipeline;
++		const char * Source;
++		const char * Name;
++		int Effect;
++	};
++	const ChainBuild builds[2] = {
++		{ &PostFxaaPixel, &PostFxaaPipeline, POST_FXAA_HLSL, "fxaa", SdlPostPlan::EFFECT_FXAA },
++		{ &PostSharpenPixel, &PostSharpenPipeline, POST_SHARPEN_HLSL, "sharpen", SdlPostPlan::EFFECT_SHARPEN },
++	};
++	unsigned mask = 0;
++	std::string log;
++	for (int index = 0; index < 2; ++index) {
++		const ChainBuild & build = builds[index];
++		bool wanted = false;
++		for (unsigned slot = 0; slot < PostChainLength; ++slot) {
++			if (PostChainEffects[slot] == build.Effect) {
++				wanted = true;
++			}
++		}
++		if (!wanted) {
++			continue;
++		}
++		if (*build.Shader == NULL) {
++			std::vector<unsigned char> spirv;
++			if (!SDL3_Compile_HLSL_To_SPIRV(build.Source, false, spirv, log)
++				|| (*build.Shader = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++				fprintf(stderr, "post: the %s program: %s; %s stays off, the chain runs without it\n",
++					build.Name, log.c_str(), build.Name);
++				continue;
++			}
++		}
++		if (*build.Pipeline == NULL) {
++			SDL_GPUColorTargetDescription target;
++			SDL_zero(target);
++			target.format = BACK_BUFFER_FORMAT;
++			SDL_GPUGraphicsPipelineCreateInfo info;
++			SDL_zero(info);
++			info.vertex_shader = PostVertex;
++			info.fragment_shader = *build.Shader;
++			info.vertex_input_state.num_vertex_buffers = 0;
++			info.vertex_input_state.num_vertex_attributes = 0;
++			info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++			info.target_info.color_target_descriptions = &target;
++			info.target_info.num_color_targets = 1;
++			*build.Pipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++			if (*build.Pipeline == NULL) {
++				fprintf(stderr, "post: the %s pipeline: %s; %s stays off, the chain runs without it\n",
++					build.Name, SDL_GetError(), build.Name);
++				continue;
++			}
++		}
++		mask |= SdlPostPlan::Effect_Bit(build.Effect);
++	}
++	// AO (v1.30 step 4): two bodies -- the scene one, which returns the
++	// multiply factor over a copy of the scene, and the finish one, which
++	// multiplies the scene itself when the mid-scene pass was refused.
++	// Each body builds on its own, as the chain's isolation asks; the bit
++	// names AO when either can run, and each use site checks its own
++	// pipelines.  The parity round adds the reduced tier's light variant
++	// below: Windows subtracts no AO from a weaker machine, so the reduced
++	// tier builds its three bodies instead of none.
++	PostAoLight = false;
++	if (PostTierState == SdlPostTier::TIER_FULL) {
++		bool wanted = false;
++		for (unsigned slot = 0; slot < PostChainLength; ++slot) {
++			if (PostChainEffects[slot] == SdlPostPlan::EFFECT_AO) {
++				wanted = true;
++			}
++		}
++		if (wanted) {
++			bool usable = false;
++			if (PostAoScenePixel == NULL) {
++				std::vector<unsigned char> spirv;
++				if (!SDL3_Compile_HLSL_To_SPIRV(POST_AO_SCENE_HLSL, false, spirv, log)
++					|| (PostAoScenePixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++					fprintf(stderr, "post: the ao (scene) program: %s; the mid-scene ao stays off\n", log.c_str());
++				}
++			}
++			if (PostAoScenePixel != NULL && (PostAoScenePipeline == NULL || PostAoScenePipeline8 == NULL)) {
++				// dx11post's multiply: the factor times the scene already
++				// there -- source zero, destination source colour; the
++				// destination's alpha kept (its ZERO/ONE alpha factors).
++				SDL_GPUColorTargetDescription target;
++				SDL_zero(target);
++				target.blend_state.enable_blend = true;
++				target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++				target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_COLOR;
++				target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++				target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++				target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++				target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++				SDL_GPUGraphicsPipelineCreateInfo info;
++				SDL_zero(info);
++				info.vertex_shader = PostVertex;
++				info.fragment_shader = PostAoScenePixel;
++				info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++				info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++				info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++				info.target_info.color_target_descriptions = &target;
++				info.target_info.num_color_targets = 1;
++				if (PostAoScenePipeline == NULL) {
++					target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++					PostAoScenePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				}
++				if (PostAoScenePipeline8 == NULL) {
++					target.format = BACK_BUFFER_FORMAT;
++					PostAoScenePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				}
++				if (PostAoScenePipeline == NULL || PostAoScenePipeline8 == NULL) {
++					fprintf(stderr, "post: the ao (scene) pipeline: %s; the mid-scene ao stays off on one scene format\n",
++						SDL_GetError());
++				}
++			}
++			if (PostAoScenePipeline != NULL || PostAoScenePipeline8 != NULL) {
++				usable = true;
++			}
++			if (PostAoPixel == NULL) {
++				std::vector<unsigned char> spirv;
++				if (!SDL3_Compile_HLSL_To_SPIRV(POST_AO_HLSL, false, spirv, log)
++					|| (PostAoPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++					fprintf(stderr, "post: the ao (finish) program: %s; the finish ao stays off\n", log.c_str());
++				}
++			}
++			if (PostAoPixel != NULL && PostAoPipeline == NULL) {
++				SDL_GPUColorTargetDescription target;
++				SDL_zero(target);
++				target.format = BACK_BUFFER_FORMAT;
++				SDL_GPUGraphicsPipelineCreateInfo info;
++				SDL_zero(info);
++				info.vertex_shader = PostVertex;
++				info.fragment_shader = PostAoPixel;
++				info.vertex_input_state.num_vertex_buffers = 0;
++				info.vertex_input_state.num_vertex_attributes = 0;
++				info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++				info.target_info.color_target_descriptions = &target;
++				info.target_info.num_color_targets = 1;
++				PostAoPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				if (PostAoPipeline == NULL) {
++					fprintf(stderr, "post: the ao (finish) pipeline: %s; the finish ao stays off\n", SDL_GetError());
++				}
++			}
++			if (PostAoPipeline != NULL) {
++				usable = true;
++			}
++			if (usable) {
++				mask |= SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO);
++			}
++		}
++	}
++	else if (PostTierState == SdlPostTier::TIER_REDUCED) {
++		// The light AO (parity round): three bodies, per-effect isolated
++		// like the full tier's -- the half-size factor, its multiply over
++		// the scene, and the finish step's product.  The bit names AO when
++		// all three can run; a partial build would leave a moment without
++		// its pass, so a failure costs the light AO whole, said out loud
++		// per program as the chain's failures are.
++		bool wanted = false;
++		for (unsigned slot = 0; slot < PostChainLength; ++slot) {
++			if (PostChainEffects[slot] == SdlPostPlan::EFFECT_AO) {
++				wanted = true;
++			}
++		}
++		if (wanted) {
++			if (PostAoLightFactorPixel == NULL) {
++				std::vector<unsigned char> spirv;
++				if (!SDL3_Compile_HLSL_To_SPIRV(POST_AO_LIGHT_FACTOR_HLSL, false, spirv, log)
++					|| (PostAoLightFactorPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++					fprintf(stderr, "post: the ao (light factor) program: %s; the light ao stays off\n", log.c_str());
++				}
++			}
++			if (PostAoLightFactorPixel != NULL && PostAoLightFactorPipeline == NULL) {
++				SDL_GPUColorTargetDescription target;
++				SDL_zero(target);
++				target.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
++				SDL_GPUGraphicsPipelineCreateInfo info;
++				SDL_zero(info);
++				info.vertex_shader = PostVertex;
++				info.fragment_shader = PostAoLightFactorPixel;
++				info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++				info.target_info.color_target_descriptions = &target;
++				info.target_info.num_color_targets = 1;
++				PostAoLightFactorPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				if (PostAoLightFactorPipeline == NULL) {
++					fprintf(stderr, "post: the ao (light factor) pipeline: %s; the light ao stays off\n",
++						SDL_GetError());
++				}
++			}
++			if (PostAoLightApplyPixel == NULL) {
++				std::vector<unsigned char> spirv;
++				if (!SDL3_Compile_HLSL_To_SPIRV(POST_AO_LIGHT_APPLY_HLSL, false, spirv, log)
++					|| (PostAoLightApplyPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++					fprintf(stderr, "post: the ao (light apply) program: %s; the light ao stays off\n", log.c_str());
++				}
++			}
++			if (PostAoLightApplyPixel != NULL
++				&& (PostAoLightApplyPipeline == NULL || PostAoLightApplyPipelineF == NULL)) {
++				// dx11post's multiply, as the full pass's pipelines carry:
++				// the factor times the scene already there -- source zero,
++				// destination source colour; the destination's alpha kept.
++				SDL_GPUColorTargetDescription target;
++				SDL_zero(target);
++				target.blend_state.enable_blend = true;
++				target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++				target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_COLOR;
++				target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++				target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++				target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++				target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++				SDL_GPUGraphicsPipelineCreateInfo info;
++				SDL_zero(info);
++				info.vertex_shader = PostVertex;
++				info.fragment_shader = PostAoLightApplyPixel;
++				info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++				info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++				info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++				info.target_info.color_target_descriptions = &target;
++				info.target_info.num_color_targets = 1;
++				if (PostAoLightApplyPipeline == NULL) {
++					target.format = BACK_BUFFER_FORMAT;
++					PostAoLightApplyPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				}
++				if (PostAoLightApplyPipelineF == NULL) {
++					target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++					PostAoLightApplyPipelineF = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				}
++				if (PostAoLightApplyPipeline == NULL || PostAoLightApplyPipelineF == NULL) {
++					fprintf(stderr, "post: the ao (light apply) pipeline: %s; the light ao stays off on one scene format\n",
++						SDL_GetError());
++				}
++			}
++			if (PostAoLightFinishPixel == NULL) {
++				std::vector<unsigned char> spirv;
++				if (!SDL3_Compile_HLSL_To_SPIRV(POST_AO_LIGHT_FINISH_HLSL, false, spirv, log)
++					|| (PostAoLightFinishPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++					fprintf(stderr, "post: the ao (light finish) program: %s; the light ao stays off\n", log.c_str());
++				}
++			}
++			if (PostAoLightFinishPixel != NULL && PostAoLightFinishPipeline == NULL) {
++				SDL_GPUColorTargetDescription target;
++				SDL_zero(target);
++				target.format = BACK_BUFFER_FORMAT;
++				SDL_GPUGraphicsPipelineCreateInfo info;
++				SDL_zero(info);
++				info.vertex_shader = PostVertex;
++				info.fragment_shader = PostAoLightFinishPixel;
++				info.vertex_input_state.num_vertex_buffers = 0;
++				info.vertex_input_state.num_vertex_attributes = 0;
++				info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++				info.target_info.color_target_descriptions = &target;
++				info.target_info.num_color_targets = 1;
++				PostAoLightFinishPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++				if (PostAoLightFinishPipeline == NULL) {
++					fprintf(stderr, "post: the ao (light finish) pipeline: %s; the light ao stays off\n",
++						SDL_GetError());
++				}
++			}
++			if (PostAoLightFactorPipeline != NULL
++				&& (PostAoLightApplyPipeline != NULL || PostAoLightApplyPipelineF != NULL)
++				&& PostAoLightFinishPipeline != NULL) {
++				PostAoLight = true;
++				mask |= SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO);
++			}
++		}
++	}
++	return mask;
++}
++
++bool SdlGpuFrame::Create_Haze_Pipelines()
++{
++	if (PostHazePipeline != NULL && PostHazePipeline8 != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// haze is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostHazePixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_HAZE_HLSL, false, spirv, log)
++			|| (PostHazePixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the haze program: %s; the haze stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	target.blend_state.enable_blend = true;
++	target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
++	target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
++	target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++	target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++	target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++	target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.fragment_shader = PostHazePixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	if (PostHazePipeline == NULL) {
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		PostHazePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostHazePipeline8 == NULL) {
++		target.format = BACK_BUFFER_FORMAT;
++		PostHazePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostHazePipeline == NULL && PostHazePipeline8 == NULL) {
++		fprintf(stderr, "post: the haze pipeline: %s; the haze stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	if (PostHazePipeline == NULL || PostHazePipeline8 == NULL) {
++		fprintf(stderr, "post: one of the haze pipelines would not build (%s); the haze runs on the other scene format only\n",
++			SDL_GetError());
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_Sky_Pipelines()
++{
++	if (PostSkyPipeline != NULL && PostSkyPipeline8 != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// sky is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostSkyPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_SKY_HLSL, false, spirv, log)
++			|| (PostSkyPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the sky program: %s; the sky stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostSkySampler == NULL) {
++		// dx11post's wrap sampler (its Create_States): trilinear, wrapped.
++		// The sky body's plane runs past the texture's edge by construction;
++		// the pass sampler's clamp would streak it across the frame.
++		SDL_GPUSamplerCreateInfo sampler;
++		SDL_zero(sampler);
++		sampler.min_filter = SDL_GPU_FILTER_LINEAR;
++		sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
++		sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
++		sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
++		sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
++		sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
++		PostSkySampler = SDL_CreateGPUSampler(GpuDevice, &sampler);
++		if (PostSkySampler == NULL) {
++			fprintf(stderr, "post: the sky's sampler: %s; the sky stays off, the chain runs without it\n",
++				SDL_GetError());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	// No blend: the sky is written whole -- dx11post's Draw_Atmosphere
++	// blends only the fade (the pass that reads the depth); the sky's own
++	// alpha is one everywhere.
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.fragment_shader = PostSkyPixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	if (PostSkyPipeline == NULL) {
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		PostSkyPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostSkyPipeline8 == NULL) {
++		target.format = BACK_BUFFER_FORMAT;
++		PostSkyPipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostSkyPipeline == NULL && PostSkyPipeline8 == NULL) {
++		fprintf(stderr, "post: the sky pipeline: %s; the sky stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	if (PostSkyPipeline == NULL || PostSkyPipeline8 == NULL) {
++		fprintf(stderr, "post: one of the sky pipelines would not build (%s); the sky runs on the other scene format only\n",
++			SDL_GetError());
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_World_Ao_Pipelines()
++{
++	if (PostWorldAoGatherPipeline != NULL && PostWorldAoBlurPipeline != NULL
++		&& PostWorldAoUpsamplePipeline != NULL && PostWorldAoUpsamplePipeline8 != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// world AO is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostWorldAoPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_WORLD_AO_HLSL, false, spirv, log)
++			|| (PostWorldAoPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the world ao (gather) program: %s; the world ao stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostWorldAoBlurPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_WORLD_AO_BLUR_HLSL, false, spirv, log)
++			|| (PostWorldAoBlurPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the world ao (blur) program: %s; the world ao stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostWorldAoUpsamplePixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_WORLD_AO_UPSAMPLE_HLSL, false, spirv, log)
++			|| (PostWorldAoUpsamplePixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the world ao (upsample) program: %s; the world ao stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	target.format = SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT;
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	if (PostWorldAoGatherPipeline == NULL) {
++		info.fragment_shader = PostWorldAoPixel;
++		PostWorldAoGatherPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostWorldAoBlurPipeline == NULL) {
++		info.fragment_shader = PostWorldAoBlurPixel;
++		PostWorldAoBlurPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostWorldAoGatherPipeline == NULL || PostWorldAoBlurPipeline == NULL) {
++		fprintf(stderr, "post: the world ao pipeline: %s; the world ao stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	// dx11post's multiply for the upsample, as the chain AO's pipelines
++	// carry it above.
++	SDL_zero(target);
++	target.blend_state.enable_blend = true;
++	target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++	target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_COLOR;
++	target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++	target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++	target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++	target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++	info.fragment_shader = PostWorldAoUpsamplePixel;
++	if (PostWorldAoUpsamplePipeline == NULL) {
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		PostWorldAoUpsamplePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostWorldAoUpsamplePipeline8 == NULL) {
++		target.format = BACK_BUFFER_FORMAT;
++		PostWorldAoUpsamplePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostWorldAoUpsamplePipeline == NULL && PostWorldAoUpsamplePipeline8 == NULL) {
++		fprintf(stderr, "post: the world ao (upsample) pipeline: %s; the world ao stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	if (PostWorldAoUpsamplePipeline == NULL || PostWorldAoUpsamplePipeline8 == NULL) {
++		fprintf(stderr, "post: one of the world ao (upsample) pipelines would not build (%s); the world ao runs on the other scene format only\n",
++			SDL_GetError());
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_Fade_Pipelines()
++{
++	if (PostFadePipeline != NULL && PostFadePipeline8 != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// fade is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostFadePixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_FADE_HLSL, false, spirv, log)
++			|| (PostFadePixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the atmosphere fade program: %s; the fade stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	target.blend_state.enable_blend = true;
++	target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
++	target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
++	target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++	target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
++	target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++	target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.fragment_shader = PostFadePixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	if (PostFadePipeline == NULL) {
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		PostFadePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostFadePipeline8 == NULL) {
++		target.format = BACK_BUFFER_FORMAT;
++		PostFadePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostFadePipeline == NULL && PostFadePipeline8 == NULL) {
++		fprintf(stderr, "post: the atmosphere fade pipeline: %s; the fade stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	if (PostFadePipeline == NULL || PostFadePipeline8 == NULL) {
++		fprintf(stderr, "post: one of the atmosphere fade pipelines would not build (%s); the fade runs on the other scene format only\n",
++			SDL_GetError());
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_Heat_Pipelines()
++{
++	if (PostHeatSplatPipeline != NULL && PostHeatPipeline != NULL && PostHeatPipeline8 != NULL
++		&& PostHeatSplatBuffer != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// heat is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostHeatSplatVertex == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_HEAT_SPLAT_VERTEX_HLSL, true, spirv, log)
++			|| (PostHeatSplatVertex = SDL3_Create_Shader(GpuDevice, spirv, true, log)) == NULL) {
++			fprintf(stderr, "post: the heat splat vertex program: %s; the heat haze stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostHeatSplatPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_HEAT_SPLAT_HLSL, false, spirv, log)
++			|| (PostHeatSplatPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the heat splat program: %s; the heat haze stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostHeatPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_HEAT_HLSL, false, spirv, log)
++			|| (PostHeatPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the heat program: %s; the heat haze stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	if (PostHeatSplatBuffer == NULL) {
++		// dx11post's splat buffer: fixed at the limit, sixteen floats a
++		// splat, written whole each frame the pass runs.
++		SDL_GPUBufferCreateInfo buffer;
++		SDL_zero(buffer);
++		buffer.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
++		buffer.size = 2048 * 16 * sizeof(float);
++		PostHeatSplatBuffer = SDL_CreateGPUBuffer(GpuDevice, &buffer);
++		if (PostHeatSplatBuffer == NULL) {
++			fprintf(stderr, "post: the heat splat buffer: %s; the heat haze stays off, the chain runs without it\n",
++				SDL_GetError());
++			return false;
++		}
++	}
++	if (PostHeatSplatPipeline == NULL) {
++		// The splats add into the heat target, every channel, as dx11post's
++		// heat blend state does (ONE, ONE, ADD on colour and alpha alike):
++		// the shifts sum where the fires overlap, and so do the weights.
++		SDL_GPUColorTargetDescription target;
++		SDL_zero(target);
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++		target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++		target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
++		target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++		target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
++		target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
++		target.blend_state.enable_blend = true;
++		SDL_GPUVertexBufferDescription binding;
++		SDL_zero(binding);
++		binding.slot = 0;
++		binding.pitch = 16 * sizeof(float);
++		binding.input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
++		SDL_GPUVertexAttribute attributes[4];
++		for (int index = 0; index < 4; ++index) {
++			SDL_zero(attributes[index]);
++			attributes[index].location = (Uint32)index;
++			attributes[index].buffer_slot = 0;
++			attributes[index].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
++			attributes[index].offset = (Uint32)(index * 4 * sizeof(float));
++		}
++		SDL_GPUGraphicsPipelineCreateInfo info;
++		SDL_zero(info);
++		info.vertex_shader = PostHeatSplatVertex;
++		info.fragment_shader = PostHeatSplatPixel;
++		info.vertex_input_state.vertex_buffer_descriptions = &binding;
++		info.vertex_input_state.num_vertex_buffers = 1;
++		info.vertex_input_state.vertex_attributes = attributes;
++		info.vertex_input_state.num_vertex_attributes = 4;
++		info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++		info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++		info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++		info.target_info.color_target_descriptions = &target;
++		info.target_info.num_color_targets = 1;
++		PostHeatSplatPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		if (PostHeatSplatPipeline == NULL) {
++			fprintf(stderr, "post: the heat splat pipeline: %s; the heat haze stays off, the chain runs without it\n",
++				SDL_GetError());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.fragment_shader = PostHeatPixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	if (PostHeatPipeline == NULL) {
++		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		PostHeatPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostHeatPipeline8 == NULL) {
++		target.format = BACK_BUFFER_FORMAT;
++		PostHeatPipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	}
++	if (PostHeatPipeline == NULL && PostHeatPipeline8 == NULL) {
++		fprintf(stderr, "post: the heat pipeline: %s; the heat haze stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	if (PostHeatPipeline == NULL || PostHeatPipeline8 == NULL) {
++		fprintf(stderr, "post: one of the heat pipelines would not build (%s); the heat haze runs on the other scene format only\n",
++			SDL_GetError());
++	}
++	return true;
++}
++
++bool SdlGpuFrame::Create_Warp_Pipelines()
++{
++	if (PostWarpPipeline != NULL) {
++		return true;
++	}
++	if (PostVertex == NULL) {
++		// The composite's build makes the shared vertex program first; the
++		// warp is only ever asked for after it (Configure_Post's order).
++		return false;
++	}
++	std::string log;
++	if (PostWarpPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(POST_WARP_HLSL, false, spirv, log)
++			|| (PostWarpPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "post: the warp program: %s; the blast warp stays off, the chain runs without it\n",
++				log.c_str());
++			return false;
++		}
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	target.format = BACK_BUFFER_FORMAT;
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = PostVertex;
++	info.fragment_shader = PostWarpPixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	PostWarpPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	if (PostWarpPipeline == NULL) {
++		fprintf(stderr, "post: the warp pipeline: %s; the blast warp stays off, the chain runs without it\n",
++			SDL_GetError());
++		return false;
++	}
++	return true;
++}
++
++void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const char * chain_text)
++{
++	const char * driver = (GpuDevice != NULL) ? SDL_GetGPUDeviceDriver(GpuDevice) : NULL;
++	// The identity the tier gate parses is the device NAME (see WeakGpu's
++	// note in PosixDevice9SunShadow.cpp): the driver string is the backend's
++	// name ("vulkan") and never a model.
++	const char * device_name = NULL;
++	if (GpuDevice != NULL) {
++		const SDL_PropertiesID props = SDL_GetGPUDeviceProperties(GpuDevice);
++		if (props) {
++			device_name = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, NULL);
++		}
++	}
++	const char * identity = device_name ? device_name : driver;
++	const bool capable = GpuDevice != NULL && SDL_GPUTextureSupportsFormat(GpuDevice,
++		SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTURETYPE_2D,
++		SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
++	const bool weak = SdlGpuIdentity::Device_Is_Known_Weak(device_name, driver);
++	int env_float = -1;
++	if (const char * value = getenv("ZH_POST_FLOAT")) {
++		if (value[0] == '0') {
++			env_float = 0;
++		}
++		else if (value[0] == '1') {
++			env_float = 1;
++		}
++	}
++	int env_tier = -1;
++	if (const char * value = getenv("ZH_POST_TIER")) {
++		if (strcmp(value, "off") == 0) {
++			env_tier = SdlPostTier::TIER_OFF;
++		}
++		else if (strcmp(value, "reduced") == 0) {
++			env_tier = SdlPostTier::TIER_REDUCED;
++		}
++		else if (strcmp(value, "full") == 0) {
++			env_tier = SdlPostTier::TIER_FULL;
++		}
++	}
++	// The chain's facts, and the chain itself, kept for Run_Post_Chain's plan
++	// (v1.30 step 3): through step 2 only two of the facts were read here, and
++	// a chain of passes alone armed nothing.
++	const bool chain_requested = chain != NULL && chain_length > 0;
++	const bool chain_starts_bloom = chain_requested
++		&& chain[0] == SdlPostPlan::EFFECT_BLOOM;
++	bool chain_has_non_ao = false;
++	bool chain_has_ao = false;
++	PostChainLength = 0;
++	if (chain != NULL) {
++		const unsigned kept = chain_length < SdlPostPlan::CHAIN_LIMIT
++			? chain_length : SdlPostPlan::CHAIN_LIMIT;
++		for (unsigned index = 0; index < kept; ++index) {
++			PostChainEffects[index] = chain[index];
++			if (chain[index] != SdlPostPlan::EFFECT_AO) {
++				chain_has_non_ao = true;
++			}
++			else {
++				chain_has_ao = true;
++			}
++		}
++		PostChainLength = kept;
++	}
++	const SdlPostTier::Decision decision = SdlPostTier::Decide(chain_requested, chain_starts_bloom,
++		chain_has_non_ao, chain_has_ao, capable, weak, env_float, env_tier);
++	const bool was_armed = PostArmed;
++	const unsigned int was_format = SceneFormat;
++	const bool was_bloom = PostBloomArmed;
++	const bool was_ao = PostOccludeArmed
++		&& (PostEffectArmedMask & SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO)) != 0;
++	const bool was_haze = PostHazeArmed;
++	const bool was_sky = PostSkyArmed;
++	const bool was_fade = PostFadeArmed;
++	const bool was_heat = PostHeatArmed;
++	const bool was_warp = PostWarpArmed;
++	const bool was_world_ao = PostWorldAoArmed;
++	const std::string was_plan = PostPlanText;
++	PostTierState = decision.Tier;
++	PostFloatScene = decision.FloatScene;
++	SceneFormat = decision.FloatScene
++		? (unsigned int)SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : (unsigned int)BACK_BUFFER_FORMAT;
++	PostArmed = decision.Arm;
++	PostCompositeStep = decision.Composite;
++	// The pipelines are built now, not at the first frame: a chain whose programs
++	// would not build is never armed, and the game keeps the picture it had.
++	// The composite's programs are part of every arming, passes-only chains
++	// included: Present's bring-down speaks through them when a frame draws
++	// the scene and never finishes it.
++	if (PostArmed && !Create_Post_Pipelines()) {
++		fprintf(stderr, "post: the composite's programs would not build; the chain stays off\n");
++		PostArmed = false;
++		PostCompositeStep = false;
++	}
++	PostChainStartsBloom = chain_starts_bloom;
++	// Bloom arms on top of the composite (v1.30 step 2): the full tier, the float
++	// scene and a chain that starts with bloom -- the tier decision's own terms.
++	// Its programs are per-effect isolated, as the committee asked: a bloom
++	// program that would not build costs the glow, never the composite.
++	PostBloomArmed = PostCompositeStep && PostTierState == SdlPostTier::TIER_FULL
++		&& PostFloatScene && chain_starts_bloom;
++	if (PostBloomArmed && !Create_Bloom_Pipelines()) {
++		fprintf(stderr, "post: bloom's programs would not build; bloom stays off, the composite runs\n");
++		PostBloomArmed = false;
++	}
++	// Bloom's targets follow the scene target's rule: made while armed, let go
++	// through the batch when not.  A resize remakes them with the targets.
++	if (!PostBloomArmed && BloomTargets[0] != NULL) {
++		Release_After_Batch(BloomTargets[0], NULL);
++		Release_After_Batch(BloomTargets[1], NULL);
++		BloomTargets[0] = BloomTargets[1] = NULL;
++	}
++	if (PostBloomArmed && BloomTargets[0] == NULL && GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth / 4 > 0 ? BackWidth / 4 : 1;
++		info.height = BackHeight / 4 > 0 ? BackHeight / 4 : 1;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		BloomTargets[0] = SDL_CreateGPUTexture(GpuDevice, &info);
++		BloomTargets[1] = SDL_CreateGPUTexture(GpuDevice, &info);
++		if (BloomTargets[0] == NULL || BloomTargets[1] == NULL) {
++			fprintf(stderr, "post: the bloom targets would not be made (%s); bloom stays off\n",
++				SDL_GetError());
++			if (BloomTargets[0] != NULL) Release_After_Batch(BloomTargets[0], NULL);
++			if (BloomTargets[1] != NULL) Release_After_Batch(BloomTargets[1], NULL);
++			BloomTargets[0] = BloomTargets[1] = NULL;
++			PostBloomArmed = false;
++		}
++	}
++	// The chain passes' programs (v1.30 step 3), per-effect isolated like
++	// bloom's: the mask names what may run.  The copy bit rides the composite's
++	// pipelines, built above; a "copy" in the chain is a pass like the others.
++	PostEffectArmedMask = 0;
++	if (PostArmed) {
++		if (PostCopyPipeline != NULL) {
++			PostEffectArmedMask |= SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_COPY);
++		}
++		PostEffectArmedMask |= Create_Chain_Pipelines();
++	}
++	// The plan for the chain as configured, and the chain targets it routes
++	// through.  A plan of nothing -- a passes-only chain whose every program
++	// failed -- disarms outright: the frame keeps the path it had.
++	SdlPostPlan::Plan plan = SdlPostPlan::Make_Plan(PostChainEffects, PostChainLength,
++		PostCompositeStep, PostEffectArmedMask, false);
++	if (PostArmed && plan.Count == 0) {
++		PostArmed = false;
++		PostCompositeStep = false;
++	}
++	PostUsesChainTargets = plan.UsesChainTargets;
++	if (!PostUsesChainTargets && ChainTargets[0] != NULL) {
++		Release_After_Batch(ChainTargets[0], NULL);
++		Release_After_Batch(ChainTargets[1], NULL);
++		ChainTargets[0] = ChainTargets[1] = NULL;
++	}
++	if (PostUsesChainTargets && ChainTargets[0] == NULL && GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = BACK_BUFFER_FORMAT;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		ChainTargets[0] = SDL_CreateGPUTexture(GpuDevice, &info);
++		ChainTargets[1] = SDL_CreateGPUTexture(GpuDevice, &info);
++		if (ChainTargets[0] == NULL || ChainTargets[1] == NULL) {
++			fprintf(stderr, "post: the chain targets would not be made (%s); the chain passes stay off\n",
++				SDL_GetError());
++			if (ChainTargets[0] != NULL) Release_After_Batch(ChainTargets[0], NULL);
++			if (ChainTargets[1] != NULL) Release_After_Batch(ChainTargets[1], NULL);
++			ChainTargets[0] = ChainTargets[1] = NULL;
++			PostUsesChainTargets = false;
++			// Without the targets the passes cannot route: mask them out and
++			// plan again.  The composite, when there is one, runs alone.
++			// AO's bit goes with them: its finish step routes the same way,
++			// and the mid-scene pass shares the bit, so losing the targets
++			// costs both until the next configure.
++			PostEffectArmedMask &= ~(
++				SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_COPY)
++				| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_FXAA)
++				| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_SHARPEN)
++				| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO));
++			plan = SdlPostPlan::Make_Plan(PostChainEffects, PostChainLength,
++				PostCompositeStep, PostEffectArmedMask, false);
++			if (PostArmed && plan.Count == 0) {
++				PostArmed = false;
++				PostCompositeStep = false;
++			}
++		}
++	}
++	PostChainPassesArmed = plan.Count > (PostCompositeStep ? 1u : 0u);
++	// The haze (v1.30 step 4): not a chain effect -- the MapLight option's,
++	// pushed as values, not as a chain entry -- so it arms on the tier alone:
++	// the full tier keeps it, the reduced tier subtracts it (committee Q4).
++	// Its program builds here, per-effect isolated like the chain's.
++	PostHazeArmed = PostArmed && PostTierState == SdlPostTier::TIER_FULL
++		&& Create_Haze_Pipelines();
++	// The sky (parity round): not a chain effect, and not the haze's kind
++	// of extra -- it is the scene target's background, the picture under
++	// everything the frame draws, and it reads no depth and copies
++	// nothing: one fullscreen pass where the frame already pays a clear.
++	// So it arms wherever the chain does, on either tier, its program
++	// per-effect isolated like the haze's.
++	PostSkyArmed = PostArmed && Create_Sky_Pipelines();
++	// The atmosphere fade (parity round): the sky's other half -- over
++	// the drawn scene at the occlude moment, not at the scene's head --
++	// and the Atmosphere option's likewise, not a chain effect.  It reads
++	// the occlude moment's depth and blends over the scene, so it arms
++	// the mid-scene path below on either tier, as the sky arms on either
++	// tier: dx11post tiers the atmosphere nowhere.  Its program builds
++	// here, per-effect isolated like the sky's.
++	PostFadeArmed = PostArmed && Create_Fade_Pipelines();
++	// The heat haze (parity round): not a chain effect either -- the
++	// HeatHaze option's, gathered by the shared particle pass as splats,
++	// not as a chain entry -- so it arms wherever the chain does, on
++	// either tier: its cost is a half-size accumulation and one composite
++	// over the scene, paid only on the frames that carry splats, and the
++	// accumulation is the half float target the capable check at this
++	// function's head already proved the device can render into and
++	// sample.  Its programs build here, per-effect isolated like the
++	// haze's.  dx11post has no tier for it: his heat pass runs wherever
++	// his post runs.
++	PostHeatArmed = PostArmed && capable && Create_Heat_Pipelines();
++	// The blast warp (parity round): the chain's last word, as dx11post's
++	// Finish ends with it.  It arms wherever the chain does; its target
++	// follows the scene target's rule below.
++	PostWarpArmed = PostArmed && Create_Warp_Pipelines();
++	// The world AO (parity round): not a chain effect either -- the
++	// Ambient Occlusion option's, called from the scene flush itself --
++	// and not tiered: dx11post's design is half-resolution by
++	// construction (a half-size gather, two bilateral blurs, a bilateral
++	// upsample), so Windows subtracts it from no machine.  It arms
++	// wherever the chain does, on either tier, over the same sampled
++	// depth the occlude path reads; its programs build here, per-effect
++	// isolated like the sky's.
++	PostWorldAoArmed = PostArmed && Supports_Scene_Depth() && Create_World_Ao_Pipelines();
++	// The mid-scene path (v1.30 step 4): armed when AO or the haze can run,
++	// over sampled depth -- on the full tier, or on the reduced tier when
++	// the light AO is the armed AO (parity round; the haze stays the full
++	// tier's) -- or when the atmosphere fade can run, on either tier, as
++	// it arms above (parity round).  Its targets -- the scene's copy and the occlude moment's
++	// depth, the light AO's half-size factor in the copy's place -- follow
++	// the scene target's rule: made while armed, let go through the batch
++	// when not, the copy remade when the scene's format changed.  A resize
++	// remakes them with the targets.
++	PostOccludeArmed = PostArmed
++		&& (PostTierState == SdlPostTier::TIER_FULL || PostAoLight || PostFadeArmed)
++		&& Supports_Scene_Depth()
++		&& ((PostEffectArmedMask & SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO)) != 0
++			|| PostHazeArmed || PostFadeArmed);
++	if (PostSceneCopy != NULL && SceneFormat != was_format) {
++		Release_After_Batch(PostSceneCopy, NULL);
++		PostSceneCopy = NULL;
++	}
++	if (!PostOccludeArmed && (PostSceneCopy != NULL || PostAoFactor != NULL
++		|| (PostDepthTexture != NULL && !PostWorldAoArmed))) {
++		Release_After_Batch(PostSceneCopy, NULL);
++		Release_After_Batch(PostAoFactor, NULL);
++		PostSceneCopy = PostAoFactor = NULL;
++		PostAoFactorWidth = PostAoFactorHeight = 0;
++		// The resolved depth stays while the world AO is armed: it reads
++		// the same snapshot at its own, earlier moment (parity round).
++		if (!PostWorldAoArmed) {
++			Release_After_Batch(PostDepthTexture, NULL);
++			PostDepthTexture = NULL;
++		}
++	}
++	if (PostAoFactor != NULL && PostAoLight
++		&& (PostAoFactorWidth != (BackWidth / 2 > 0 ? BackWidth / 2 : 1)
++			|| PostAoFactorHeight != (BackHeight / 2 > 0 ? BackHeight / 2 : 1))) {
++		// The factor is the wrong size for this frame -- a resize whose
++		// remake has not landed here first.  Let it go; the block below
++		// remakes it at the size this frame needs.
++		Release_After_Batch(PostAoFactor, NULL);
++		PostAoFactor = NULL;
++		PostAoFactorWidth = PostAoFactorHeight = 0;
++	}
++	const bool occlude_copy_wanted = !PostAoLight;
++	if (PostOccludeArmed
++		&& ((occlude_copy_wanted && PostSceneCopy == NULL) || PostDepthTexture == NULL
++			|| (PostAoLight && PostAoFactor == NULL))
++		&& GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = (SDL_GPUTextureFormat)SceneFormat;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		if (occlude_copy_wanted && PostSceneCopy == NULL) {
++			PostSceneCopy = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
++		if (PostDepthTexture == NULL) {
++			PostDepthTexture = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		if (PostAoLight && PostAoFactor == NULL) {
++			info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
++			info.width = BackWidth / 2 > 0 ? BackWidth / 2 : 1;
++			info.height = BackHeight / 2 > 0 ? BackHeight / 2 : 1;
++			PostAoFactor = SDL_CreateGPUTexture(GpuDevice, &info);
++			if (PostAoFactor != NULL) {
++				PostAoFactorWidth = info.width;
++				PostAoFactorHeight = info.height;
++			}
++		}
++		if ((occlude_copy_wanted && PostSceneCopy == NULL) || PostDepthTexture == NULL
++			|| (PostAoLight && PostAoFactor == NULL)) {
++			fprintf(stderr, "post: the occlude targets would not be made (%s); the occlusion and the haze stay off\n",
++				SDL_GetError());
++			if (PostSceneCopy != NULL) Release_After_Batch(PostSceneCopy, NULL);
++			if (PostDepthTexture != NULL) Release_After_Batch(PostDepthTexture, NULL);
++			if (PostAoFactor != NULL) Release_After_Batch(PostAoFactor, NULL);
++			PostSceneCopy = PostDepthTexture = PostAoFactor = NULL;
++			PostAoFactorWidth = PostAoFactorHeight = 0;
++			PostOccludeArmed = false;
++		}
++	}
++	// The world AO's depth (parity round): the same resolved depth, made
++	// here when the occlude path is not armed to make it -- the block
++	// above only runs for that path.
++	if (PostWorldAoArmed && PostDepthTexture == NULL && GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		PostDepthTexture = SDL_CreateGPUTexture(GpuDevice, &info);
++		if (PostDepthTexture == NULL) {
++			fprintf(stderr, "post: the world ao's depth target would not be made (%s); the world ao stays off\n",
++				SDL_GetError());
++			PostWorldAoArmed = false;
++		}
++	}
++	// The scene target follows the decision: made when armed, let go when not, remade
++	// when its format changed.  A batch may still name the old one, so it retires
++	// through Release_After_Batch, never straight into SDL_ReleaseGPUTexture.
++	if (SceneBuffer != NULL && (!PostArmed || SceneFormat != was_format)) {
++		Release_After_Batch(SceneBuffer, NULL);
++		SceneBuffer = NULL;
++	}
++	if (PostArmed && SceneBuffer == NULL && GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = (SDL_GPUTextureFormat)SceneFormat;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		SceneBuffer = SDL_CreateGPUTexture(GpuDevice, &info);
++		if (SceneBuffer == NULL) {
++			fprintf(stderr, "post: the scene target would not be made (%s); the chain stays off\n",
++				SDL_GetError());
++			PostArmed = false;
++		}
++	}
++	// The heat's targets and the warp's (parity round) follow the scene
++	// target's rule: made while armed, let go through the batch when not,
++	// the heat's scene copy remade when the scene's format changed.  A
++	// resize remakes them with the targets.
++	if (PostHeatCopy != NULL && SceneFormat != was_format) {
++		Release_After_Batch(PostHeatCopy, NULL);
++		PostHeatCopy = NULL;
++	}
++	if (!PostHeatArmed && (PostHeatTarget != NULL || PostHeatCopy != NULL || PostHeatDepth != NULL)) {
++		Release_After_Batch(PostHeatTarget, NULL);
++		Release_After_Batch(PostHeatCopy, NULL);
++		Release_After_Batch(PostHeatDepth, NULL);
++		PostHeatTarget = PostHeatCopy = PostHeatDepth = NULL;
++	}
++	if (PostHeatArmed && (PostHeatTarget == NULL || PostHeatCopy == NULL || PostHeatDepth == NULL)
++		&& GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++		info.width = BackWidth / 2 > 0 ? BackWidth / 2 : 1;
++		info.height = BackHeight / 2 > 0 ? BackHeight / 2 : 1;
++		if (PostHeatTarget == NULL) {
++			PostHeatTarget = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		info.format = (SDL_GPUTextureFormat)SceneFormat;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		if (PostHeatCopy == NULL) {
++			PostHeatCopy = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		info.format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
++		if (PostHeatDepth == NULL) {
++			PostHeatDepth = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		if (PostHeatTarget == NULL || PostHeatCopy == NULL || PostHeatDepth == NULL) {
++			fprintf(stderr, "post: the heat targets would not be made (%s); the heat haze stays off\n",
++				SDL_GetError());
++			if (PostHeatTarget != NULL) Release_After_Batch(PostHeatTarget, NULL);
++			if (PostHeatCopy != NULL) Release_After_Batch(PostHeatCopy, NULL);
++			if (PostHeatDepth != NULL) Release_After_Batch(PostHeatDepth, NULL);
++			PostHeatTarget = PostHeatCopy = PostHeatDepth = NULL;
++			PostHeatArmed = false;
++		}
++	}
++	if (!PostWarpArmed && PostWarpTarget != NULL) {
++		Release_After_Batch(PostWarpTarget, NULL);
++		PostWarpTarget = NULL;
++	}
++	if (PostWarpArmed && PostWarpTarget == NULL && GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = BACK_BUFFER_FORMAT;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = BackWidth;
++		info.height = BackHeight;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		PostWarpTarget = SDL_CreateGPUTexture(GpuDevice, &info);
++		if (PostWarpTarget == NULL) {
++			fprintf(stderr, "post: the warp target would not be made (%s); the blast warp stays off\n",
++				SDL_GetError());
++			PostWarpArmed = false;
++		}
++	}
++	// The world AO's targets (parity round) follow the scene target's
++	// rule, as the heat's and the warp's do: made while armed, let go
++	// through the batch when not, remade at the size this frame needs
++	// when a resize's remake has not landed here first.  A resize remakes
++	// them with the targets.
++	if (!PostWorldAoArmed && (PostWorldAoTargets[0] != NULL || PostWorldAoTargets[1] != NULL)) {
++		Release_After_Batch(PostWorldAoTargets[0], NULL);
++		Release_After_Batch(PostWorldAoTargets[1], NULL);
++		PostWorldAoTargets[0] = PostWorldAoTargets[1] = NULL;
++		PostWorldAoWidth = PostWorldAoHeight = 0;
++	}
++	if (PostWorldAoTargets[0] != NULL
++		&& (PostWorldAoWidth != ((BackWidth + 1) / 2 > 0 ? (BackWidth + 1) / 2 : 1)
++			|| PostWorldAoHeight != ((BackHeight + 1) / 2 > 0 ? (BackHeight + 1) / 2 : 1))) {
++		Release_After_Batch(PostWorldAoTargets[0], NULL);
++		Release_After_Batch(PostWorldAoTargets[1], NULL);
++		PostWorldAoTargets[0] = PostWorldAoTargets[1] = NULL;
++		PostWorldAoWidth = PostWorldAoHeight = 0;
++	}
++	if (PostWorldAoArmed && (PostWorldAoTargets[0] == NULL || PostWorldAoTargets[1] == NULL)
++		&& GpuDevice != NULL && BackWidth > 0) {
++		SDL_GPUTextureCreateInfo info;
++		SDL_zero(info);
++		info.type = SDL_GPU_TEXTURETYPE_2D;
++		info.format = SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT;
++		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++		info.width = (BackWidth + 1) / 2 > 0 ? (BackWidth + 1) / 2 : 1;
++		info.height = (BackHeight + 1) / 2 > 0 ? (BackHeight + 1) / 2 : 1;
++		info.layer_count_or_depth = 1;
++		info.num_levels = 1;
++		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++		if (PostWorldAoTargets[0] == NULL) {
++			PostWorldAoTargets[0] = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		if (PostWorldAoTargets[1] == NULL) {
++			PostWorldAoTargets[1] = SDL_CreateGPUTexture(GpuDevice, &info);
++		}
++		if (PostWorldAoTargets[0] != NULL && PostWorldAoTargets[1] != NULL) {
++			PostWorldAoWidth = info.width;
++			PostWorldAoHeight = info.height;
++		}
++		else {
++			fprintf(stderr, "post: the world ao targets would not be made (%s); the world ao stays off\n",
++				SDL_GetError());
++			if (PostWorldAoTargets[0] != NULL) Release_After_Batch(PostWorldAoTargets[0], NULL);
++			if (PostWorldAoTargets[1] != NULL) Release_After_Batch(PostWorldAoTargets[1], NULL);
++			PostWorldAoTargets[0] = PostWorldAoTargets[1] = NULL;
++			PostWorldAoWidth = PostWorldAoHeight = 0;
++			PostWorldAoArmed = false;
++		}
++	}
++	PostResolved = false;
++	PostSceneUsed = false;
++	PostOccluded = false;
++	PostHazed = false;
++	PostFaded = false;
++	PostHeated = false;
++	// The plan's step names, for the one [post] line: what will actually run,
++	// after every subtraction above, in the order it will run.
++	{
++		std::string text;
++		for (unsigned index = 0; index < plan.Count; ++index) {
++			if (index > 0) {
++				text += ",";
++			}
++			text += plan.Steps[index].Composite ? "composite"
++				: SdlPostPlan::Effect_Name(plan.Steps[index].Effect);
++		}
++		PostPlanText = text.empty() ? "-" : text;
++	}
++	const bool ao_runs = PostOccludeArmed
++		&& (PostEffectArmedMask & SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO)) != 0;
++	// The AO's variant, for the one line: the full pass, the reduced
++	// tier's light one (parity round), or none.
++	const char * ao_text = !ao_runs ? "off" : (PostAoLight ? "light" : "full");
++	if (!PostLogDone) {
++		PostLogDone = true;
++		fprintf(stderr, "[post] gpu '%s' tier=%s format=%s chain=\"%s\" bloom=%s plan=\"%s\" ao=%s haze=%s sky=%s fade=%s heat=%s warp=%s worldao=%s — %s\n",
++			identity ? identity : "?", SdlPostTier::Tier_Name(PostTierState),
++			PostFloatScene ? "R16G16B16A16_FLOAT" : "B8G8R8A8_UNORM",
++			chain_text ? chain_text : "", PostBloomArmed ? "on" : "off",
++			PostPlanText.c_str(), ao_text,
++			PostHazeArmed ? "on" : "off", PostSkyArmed ? "on" : "off",
++			PostFadeArmed ? "on" : "off",
++			PostHeatArmed ? "on" : "off", PostWarpArmed ? "on" : "off",
++			PostWorldAoArmed ? "on" : "off",
++			decision.Reason);
++	}
++	else if (was_armed != PostArmed || was_format != SceneFormat || was_bloom != PostBloomArmed
++		|| was_plan != PostPlanText || was_ao != ao_runs || was_haze != PostHazeArmed
++		|| was_sky != PostSkyArmed || was_fade != PostFadeArmed
++		|| was_heat != PostHeatArmed || was_warp != PostWarpArmed
++		|| was_world_ao != PostWorldAoArmed) {
++		fprintf(stderr, "post: reconfigured for chain \"%s\": tier=%s format=%s bloom=%s plan=\"%s\" ao=%s haze=%s sky=%s fade=%s heat=%s warp=%s worldao=%s — %s\n",
++			chain_text ? chain_text : "", SdlPostTier::Tier_Name(PostTierState),
++			PostFloatScene ? "R16G16B16A16_FLOAT" : "B8G8R8A8_UNORM",
++			PostBloomArmed ? "on" : "off", PostPlanText.c_str(),
++			ao_text, PostHazeArmed ? "on" : "off",
++			PostSkyArmed ? "on" : "off", PostFadeArmed ? "on" : "off",
++			PostHeatArmed ? "on" : "off",
++			PostWarpArmed ? "on" : "off", PostWorldAoArmed ? "on" : "off",
++			decision.Reason);
++	}
++}
++
++bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
++{
++	if (!PostArmed || SceneBuffer == NULL) {
++		return false;
++	}
++	if (PostResolved) {
++		return false;	// dx11post's Resolved: the first finish of the frame ran it
++	}
++	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
++	if (target.Colour != SceneBuffer) {
++		// The batch is not on the scene here, so a pass recorded now would run over
++		// the wrong picture.  Skipped, and said out loud -- never submitted on its
++		// own, which would run it against a stale buffer.
++		if (!PostTargetWarned) {
++			PostTargetWarned = true;
++			fprintf(stderr, "post: Finish_Scene away from the scene target; the composite is skipped this frame\n");
++		}
++		return false;
++	}
++	// The frame's steps (v1.30 step 3): SdlPostChainPlan's reading of the
++	// configured chain under the tier's decision -- the composite first when
++	// the tier runs it, then the chain's passes in its own order, each reading
++	// the previous step's target and the last one writing the back buffer.
++	// The passes ride the mask Configure_Post armed; a resize that lost the
++	// chain targets disarms them again (PostChainPassesArmed), and the
++	// composite, when there is one, runs alone.
++	// Step 4: the plan is read with this frame's occlusion in hand -- when
++	// the scene took its AO mid-scene the plan strips it (dx11post's
++	// Run_Chain); when it did not, the AO step runs here, over the depth the
++	// occlude moment resolved.
++	unsigned mask = PostEffectArmedMask;
++	if (!PostChainPassesArmed) {
++		mask &= ~(SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_COPY)
++			| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_FXAA)
++			| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_SHARPEN)
++			| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO));
++	}
++	const SdlPostPlan::Plan steps = SdlPostPlan::Make_Plan(PostChainEffects, PostChainLength,
++		PostCompositeStep, mask, PostOccluded);
++	if (steps.Count == 0) {
++		// Nothing of the chain can run this frame: the scene stays unresolved
++		// and Present's bring-down (dx11post's Copy_Through) brings it down.
++		return false;
++	}
++	// The heat haze (parity round): dx11post's Heat_Haze_Scene, at his place
++	// in the finish -- after the scene's depth has had its last word and
++	// before the chain, so the chain's passes run over the bent picture as
++	// his do.  His depth is the one his present resolved; this backend
++	// resolves the finished scene's depth here, into the heat's own
++	// texture, exactly as the occlude moment resolves its own.  The splats
++	// ride the batch's upload arena into the frame's splat buffer, as every
++	// upload here does; the batch's copy pass lands them before any of
++	// this replays.
++	if (PostHeatArmed && parameters.HeatSplatCount > 0 && parameters.HeatSplats != NULL
++		&& PostHeatTarget != NULL && PostHeatCopy != NULL && PostHeatDepth != NULL
++		&& PostHeatSplatBuffer != NULL && Create_Scene_Depth_Pipeline()) {
++		const unsigned count = parameters.HeatSplatCount > 2048 ? 2048 : parameters.HeatSplatCount;
++		const uint32_t bytes = count * 16 * sizeof(float);
++		uint32_t offset = 0;
++		uint8_t * space = Upload_Space(bytes, offset);
++		if (space != NULL) {
++			memcpy(space, parameters.HeatSplats, bytes);
++			Queue_Buffer_Upload(PostHeatSplatBuffer, offset, bytes);
++			Command snapshot;
++			memset(&snapshot, 0, sizeof(snapshot));
++			snapshot.IsDepthSnapshot = true;
++			snapshot.PostDepthSnapshot = true;
++			snapshot.BlitSource = DepthStencil;
++			snapshot.BlitDestination = PostHeatDepth;
++			snapshot.Rect[2] = (int32_t)BackWidth;
++			snapshot.Rect[3] = (int32_t)BackHeight;
++			Commands.push_back(snapshot);
++			Command splats;
++			memset(&splats, 0, sizeof(splats));
++			splats.IsPostHeatSplatPass = true;
++			splats.PostHeatBuffer = PostHeatSplatBuffer;
++			splats.PostHeatCount = count;
++			splats.PostSourceTexture = PostHeatDepth;
++			splats.PostDestTexture = PostHeatTarget;
++			splats.PostDestWidth = BackWidth / 2 > 0 ? BackWidth / 2 : 1;
++			splats.PostDestHeight = BackHeight / 2 > 0 ? BackHeight / 2 : 1;
++			Fill_Pass_Constants(splats.PostConstants, BackWidth, BackHeight,
++				0.0f, 0.0f, parameters, false);
++			Commands.push_back(splats);
++			Command copy;
++			memset(&copy, 0, sizeof(copy));
++			copy.IsBlit = true;
++			copy.BlitSource = SceneBuffer;
++			copy.BlitDestination = PostHeatCopy;
++			copy.Rect[2] = (int32_t)BackWidth;
++			copy.Rect[3] = (int32_t)BackHeight;
++			copy.BlitRect[2] = (int32_t)BackWidth;
++			copy.BlitRect[3] = (int32_t)BackHeight;
++			copy.BlitLinear = true;
++			Commands.push_back(copy);
++			Command heat;
++			memset(&heat, 0, sizeof(heat));
++			heat.IsPostHeatPass = true;
++			heat.PostSourceTexture = PostHeatCopy;
++			heat.PostExtraTexture = PostHeatTarget;
++			heat.PostDestTexture = SceneBuffer;
++			heat.PostDestWidth = BackWidth;
++			heat.PostDestHeight = BackHeight;
++			heat.PostFloatDest = PostFloatScene;
++			Fill_Pass_Constants(heat.PostConstants, BackWidth, BackHeight,
++				0.0f, 0.0f, parameters, false);
++			Commands.push_back(heat);
++			PostHeated = true;
++		}
++	}
++	bool invalidated = false;
++	bool recorded_any = false;
++	for (unsigned step_index = 0; step_index < steps.Count; ++step_index) {
++		const SdlPostPlan::Step & step = steps.Steps[step_index];
++		if (!step.Composite) {
++			// One chain pass.  Its constants are Draw_Pass's per-pass fill --
++			// the texel size of the pass's own source (the full size, like
++			// every pass in this chain) and the frame's grade, which the fxaa
++			// and sharpen bodies do not read; their parameters live in the
++			// bodies themselves, as dx11post keeps them.  AO is the exception
++			// (step 4): it reads the depth the occlude moment resolved, and
++			// its Tuning is Draw_Pass's occlusion fill, not the bloom tuning.
++			if (step.Effect == SdlPostPlan::EFFECT_AO && PostDepthTexture == NULL) {
++				// No depth was resolved this frame -- the occlude moment
++				// never came (a pass mode that skips it) and none exists
++				// yet.  The step is skipped, and said out loud once.
++				static bool reported = false;
++				if (!reported) {
++					reported = true;
++					fprintf(stderr, "post: the finish ao has no resolved depth; the step is skipped\n");
++				}
++				continue;
++			}
++			if (step.Effect == SdlPostPlan::EFFECT_AO && PostAoLight && PostAoFactor == NULL) {
++				// The light AO without its factor target has no finish
++				// step either; the frame keeps the picture it has.
++				static bool reported = false;
++				if (!reported) {
++					reported = true;
++					fprintf(stderr, "post: the finish ao (light) has no factor target; the step is skipped\n");
++				}
++				continue;
++			}
++			if (step.Effect == SdlPostPlan::EFFECT_AO && PostAoLight) {
++				// The light AO's finish (parity round): the factor first,
++				// computed over the step's own source with the depth the
++				// occlude moment resolved -- the mid-scene pass's factor
++				// commands, at this point of the batch -- and the step
++				// below then reads the factor at its Extra, not the depth.
++				Command factor;
++				memset(&factor, 0, sizeof(factor));
++				factor.IsPostAoLightPass = true;
++				factor.PostAoLightStage = 1;
++				factor.PostSourceTexture = step.Source == SdlPostPlan::TARGET_CHAIN_0 ? ChainTargets[0]
++					: step.Source == SdlPostPlan::TARGET_CHAIN_1 ? ChainTargets[1] : SceneBuffer;
++				factor.PostDestTexture = PostAoFactor;
++				factor.PostExtraTexture = PostDepthTexture;
++				factor.PostDestWidth = PostAoFactorWidth;
++				factor.PostDestHeight = PostAoFactorHeight;
++				Fill_Pass_Constants(factor.PostConstants, BackWidth, BackHeight,
++					0.0f, 0.0f, parameters, false);
++				Fill_Occlusion_Tuning(factor.PostConstants);
++				Commands.push_back(factor);
++			}
++			Command pass_command;
++			memset(&pass_command, 0, sizeof(pass_command));
++			pass_command.IsPostChainPass = true;
++			pass_command.PostEffect = (uint32_t)step.Effect;
++			pass_command.PostSource = step.Source;
++			pass_command.PostDest = step.Destination;
++			pass_command.PostDestWidth = BackWidth;
++			pass_command.PostDestHeight = BackHeight;
++			Fill_Pass_Constants(pass_command.PostConstants, BackWidth, BackHeight,
++				0.0f, 0.0f, parameters, false);
++			if (step.Effect == SdlPostPlan::EFFECT_AO) {
++				pass_command.PostExtraTexture = PostAoLight ? PostAoFactor : PostDepthTexture;
++				Fill_Occlusion_Tuning(pass_command.PostConstants);
++			}
++			if (!invalidated) {
++				Invalidate_Water_Snapshots(BackBuffer, NULL);
++				invalidated = true;
++			}
++			Commands.push_back(pass_command);
++			recorded_any = true;
++			continue;
++		}
++		// Bloom first, when it is armed and the stored intensity asks for it
++		// (v1.30 step 2): dx11post's sequence, planned by SdlPostBloomPlan and
++		// recorded pass for pass -- the extract and the blur pairs into the bloom
++		// targets, then the composite below adds the glow.  An intensity of zero
++		// plans no passes: the composite alone, graded, which is dx11post's own
++		// answer (its tone branch) and step 1's behaviour everywhere else.
++		const unsigned int bloom_width = BackWidth / 4 > 0 ? BackWidth / 4 : 1;
++		const unsigned int bloom_height = BackHeight / 4 > 0 ? BackHeight / 4 : 1;
++		const SdlPostBloom::Plan plan = SdlPostBloom::Make_Plan(PostBloomArmed,
++			parameters.BloomIntensity, parameters.BloomBlurPasses, bloom_width, bloom_height);
++		for (unsigned index = 0; index < plan.Count; ++index) {
++			const SdlPostBloom::Pass & pass = plan.Passes[index];
++			Command bloom_command;
++			memset(&bloom_command, 0, sizeof(bloom_command));
++			bloom_command.IsPostBloomPass = true;
++			bloom_command.PostBloomExtract = pass.Extract;
++			bloom_command.PostSource = pass.Source;
++			bloom_command.PostDest = pass.Destination;
++			bloom_command.PostDestWidth = bloom_width;
++			bloom_command.PostDestHeight = bloom_height;
++			if (pass.Extract) {
++				Fill_Pass_Constants(bloom_command.PostConstants, BackWidth, BackHeight,
++					0.0f, 0.0f, parameters, false);
++			}
++			else {
++				Fill_Pass_Constants(bloom_command.PostConstants, bloom_width, bloom_height,
++					pass.BlurX, pass.BlurY, parameters, false);
++			}
++			Commands.push_back(bloom_command);
++		}
++		Command command;
++		memset(&command, 0, sizeof(command));
++		command.IsPostComposite = true;
++		command.PostWide = parameters.InternalHdr;
++		command.PostCopy = false;
++		command.PostBloom = plan.Glow;
++		command.PostSource = plan.GlowSource;
++		// The composite's destination comes from the chain plan (v1.30 step 3):
++		// the back buffer when it is the chain's last step, the first chain
++		// target when a pass follows it -- dx11post's not-alone routing.
++		command.PostDest = step.Destination;
++		Fill_Post_Constants(command.PostConstants, parameters, false);
++		if (!invalidated) {
++			Invalidate_Water_Snapshots(BackBuffer, NULL);
++			invalidated = true;
++		}
++		Commands.push_back(command);
++		recorded_any = true;
++	}
++	if (!recorded_any) {
++		// Every step was skipped (a finish AO with no resolved depth is the
++		// one such case): the scene stays unresolved and Present's
++		// bring-down brings it down, as an empty plan's frame does.
++		return false;
++	}
++	// The blast warp (parity round): dx11post's Finish ends with it -- when
++	// warps ride the frame, his chain's last pass writes a chain target
++	// instead of the back buffer, and one warp pass more writes the back
++	// buffer from it.  This chain has already written the back buffer, so
++	// the finished frame is copied aside and read back through the warps:
++	// the same picture, one copy more, on the frames that carry a blast.
++	if (parameters.WarpCount > 0 && PostWarpArmed
++		&& PostWarpPipeline != NULL && PostWarpTarget != NULL) {
++		Command copy;
++		memset(&copy, 0, sizeof(copy));
++		copy.IsBlit = true;
++		copy.BlitSource = BackBuffer;
++		copy.BlitDestination = PostWarpTarget;
++		copy.Rect[2] = (int32_t)BackWidth;
++		copy.Rect[3] = (int32_t)BackHeight;
++		copy.BlitRect[2] = (int32_t)BackWidth;
++		copy.BlitRect[3] = (int32_t)BackHeight;
++		copy.BlitLinear = true;
++		Commands.push_back(copy);
++		Command warp;
++		memset(&warp, 0, sizeof(warp));
++		warp.IsPostWarpPass = true;
++		warp.PostSourceTexture = PostWarpTarget;
++		warp.PostDestTexture = BackBuffer;
++		warp.PostDestWidth = BackWidth;
++		warp.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(warp.PostConstants, BackWidth, BackHeight,
++			0.0f, 0.0f, parameters, false);
++		Commands.push_back(warp);
++	}
++	PostResolved = true;
++	return true;
++}
++
++bool SdlGpuFrame::Run_Post_Occlude(const SdlPostParameters & parameters,
++	const float world_from_clip[16], bool has_world)
++{
++	if (!PostArmed || SceneBuffer == NULL || !PostOccludeArmed) {
++		return false;
++	}
++	if (PostResolved) {
++		return false;	// dx11post's Resolved: the finish already ran this frame
++	}
++	const bool ao_wanted = !PostOccluded
++		&& (PostEffectArmedMask & SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_AO)) != 0
++		&& (PostAoLight
++			? (PostAoLightFactorPipeline != NULL
++				&& (PostFloatScene ? PostAoLightApplyPipelineF : PostAoLightApplyPipeline) != NULL
++				&& PostAoFactor != NULL)
++			: ((PostFloatScene ? PostAoScenePipeline : PostAoScenePipeline8) != NULL
++				&& PostSceneCopy != NULL));
++	const bool haze_wanted = !PostHazed && PostHazeArmed
++		&& parameters.HazeStrength > 0.0f && has_world
++		&& (PostFloatScene ? PostHazePipeline : PostHazePipeline8) != NULL;
++	// The atmosphere fade (parity round), in dx11post's Draw_Atmosphere
++	// order: the atmosphere's strength first -- zero is the option off,
++	// and pushAtmosphere zeroes it for a skybox map, the isometric
++	// camera and the classic look alike -- then its program, then a
++	// world to read the eye's rays from (his Scene_World_From_Clip
++	// guard).  The Resolved gate is this function's own head, and the
++	// scene-view guard is the one below, shared with the passes above.
++	const bool fade_wanted = !PostFaded && PostFadeArmed
++		&& parameters.AtmosphereFade[2] > 0.0f && has_world
++		&& (PostFloatScene ? PostFadePipeline : PostFadePipeline8) != NULL;
++	if (!ao_wanted && !haze_wanted && !fade_wanted) {
++		return false;
++	}
++	if (PostDepthTexture == NULL || !DepthSampleable) {
++		return false;
++	}
++	// The snapshot below is played back by Resolve_Scene_Depth, which binds
++	// SceneDepthPipeline and SceneDepthSampler -- and until 1.30.13 this was
++	// the one producer that never created them (the water snapshot and
++	// Read_Depth both call Create_Scene_Depth_Pipeline first).  On a full-tier
++	// GPU with the post chain armed the sampler was still NULL at the first
++	// shell frame, and SDL's Vulkan backend dereferenced it: a boot SIGSEGV
++	// on strong phones (Galaxy A55, Snapdragon) that the weak tier never met
++	// because the occlude never arms there.  Create them here, or do not
++	// queue the snapshot at all.
++	if (!Create_Scene_Depth_Pipeline()) {
++		return false;
++	}
++	// The depth, resolved at this point of the batch -- the Windows
++	// runtime's Resolve_Scene_Depth, which runs before the passes and
++	// whether or not they then refuse.  The resolve reads the scene's own
++	// depth attachment, whatever target the batch is on.
++	{
++		Command snapshot;
++		memset(&snapshot, 0, sizeof(snapshot));
++		snapshot.IsDepthSnapshot = true;
++		snapshot.PostDepthSnapshot = true;
++		snapshot.BlitSource = DepthStencil;
++		snapshot.BlitDestination = PostDepthTexture;
++		snapshot.Rect[2] = (int32_t)BackWidth;
++		snapshot.Rect[3] = (int32_t)BackHeight;
++		Commands.push_back(snapshot);
++	}
++	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
++	if (target.Colour != SceneBuffer) {
++		// The draws are not on the scene here, so a pass recorded now would
++		// run over the wrong picture (dx11post's scene-view guard).  The
++		// depth above still resolved, as his does.  Skipped, and said out
++		// loud once a frame, as the finish's skip is.
++		if (!PostOccludeWarned) {
++			PostOccludeWarned = true;
++			fprintf(stderr, "post: Occlude_Scene away from the scene target; the occlusion and the haze are skipped this frame\n");
++		}
++		return false;
++	}
++	bool drew = false;
++	if (ao_wanted && PostAoLight) {
++		// The light AO (parity round): no scene copy -- the factor pass
++		// reads the scene target itself, which it may, writing a different
++		// target at half size; the apply then multiplies the scene by the
++		// factor, blurred as it is read back up.  The factor's constants
++		// are the full pass's own fill (the depth's size, so its spread
++		// covers the same ground) with the same occlusion tuning; the
++		// apply's are the factor's size, for its blur's step.
++		Command factor;
++		memset(&factor, 0, sizeof(factor));
++		factor.IsPostAoLightPass = true;
++		factor.PostAoLightStage = 1;
++		factor.PostSourceTexture = SceneBuffer;
++		factor.PostDestTexture = PostAoFactor;
++		factor.PostExtraTexture = PostDepthTexture;
++		factor.PostDestWidth = PostAoFactorWidth;
++		factor.PostDestHeight = PostAoFactorHeight;
++		Fill_Pass_Constants(factor.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++		Fill_Occlusion_Tuning(factor.PostConstants);
++		Commands.push_back(factor);
++		Command apply;
++		memset(&apply, 0, sizeof(apply));
++		apply.IsPostAoLightPass = true;
++		apply.PostAoLightStage = 2;
++		apply.PostSourceTexture = PostAoFactor;
++		apply.PostDestTexture = SceneBuffer;
++		apply.PostExtraTexture = PostAoFactor;
++		apply.PostFloatDest = PostFloatScene;
++		apply.PostDestWidth = BackWidth;
++		apply.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(apply.PostConstants, PostAoFactorWidth, PostAoFactorHeight, 0.0f, 0.0f, parameters, false);
++		Commands.push_back(apply);
++		PostOccluded = true;
++		drew = true;
++	}
++	else if (ao_wanted) {
++		// The scene's copy first: the pass keys on the scene's colour and
++		// cannot read the target it multiplies (dx11post's SceneCopy).  The
++		// copy is recorded as the water's colour capture records its own:
++		// a plain blit, whole rectangles, nearest.
++		Command copy;
++		memset(&copy, 0, sizeof(copy));
++		copy.IsBlit = true;
++		copy.BlitSource = SceneBuffer;
++		copy.BlitDestination = PostSceneCopy;
++		copy.Rect[2] = (int32_t)BackWidth;
++		copy.Rect[3] = (int32_t)BackHeight;
++		copy.BlitRect[2] = (int32_t)BackWidth;
++		copy.BlitRect[3] = (int32_t)BackHeight;
++		copy.BlitLinear = false;
++		Commands.push_back(copy);
++		Command ao;
++		memset(&ao, 0, sizeof(ao));
++		ao.IsPostOccludePass = true;
++		ao.PostSourceTexture = PostSceneCopy;
++		ao.PostDestTexture = SceneBuffer;
++		ao.PostExtraTexture = PostDepthTexture;
++		ao.PostFloatDest = PostFloatScene;
++		ao.PostDestWidth = BackWidth;
++		ao.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(ao.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++		Fill_Occlusion_Tuning(ao.PostConstants);
++		Commands.push_back(ao);
++		PostOccluded = true;
++		drew = true;
++	}
++	if (haze_wanted) {
++		// The shroud, translated through the device's mirror as a draw
++		// translates it: the terrain draws with it every frame, so its copy
++		// exists by now.  When none was set, or its copy cannot be had, the
++		// pass runs with the shroud's weight at zero -- dx11post's own
++		// answer to an unbound shroud (Draw_Pass writes the bound flag from
++		// the view's presence) -- said out loud when a set one was refused.
++		SDL_GPUTexture * shroud = NULL;
++		if (parameters.HazeShroud != NULL) {
++			shroud = Translate_Texture((void *)parameters.HazeShroud);
++			if (shroud == NULL) {
++				static bool reported = false;
++				if (!reported) {
++					reported = true;
++					fprintf(stderr, "post: the haze's shroud texture has no SDL copy; the haze runs unshrouded\n");
++				}
++			}
++		}
++		Command haze;
++		memset(&haze, 0, sizeof(haze));
++		haze.IsPostHazePass = true;
++		// The body never samples Source; the depth satisfies the
++		// declaration -- never the destination, which this pass is writing.
++		haze.PostSourceTexture = PostDepthTexture;
++		haze.PostDestTexture = SceneBuffer;
++		haze.PostExtraTexture = PostDepthTexture;
++		haze.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		haze.PostFloatDest = PostFloatScene;
++		haze.PostDestWidth = BackWidth;
++		haze.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(haze.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++		// The block's tail, as Draw_Pass fills it: the haze's own fields,
++		// the world-from-clip, the sun with its z overwritten by the
++		// shroud-bound flag, and the shroud's rect.  The last four floats
++		// (WorldAoProjection) stay zero: they are the World AO's, and that
++		// pass is not this one.
++		float * tail = haze.PostConstantsTail;
++		tail[0] = parameters.HazeTop;
++		tail[1] = parameters.HazeThickness;
++		tail[2] = parameters.HazeStrength;
++		tail[3] = parameters.HazeReach;
++		tail[4] = parameters.HazeColour[0];
++		tail[5] = parameters.HazeColour[1];
++		tail[6] = parameters.HazeColour[2];
++		tail[7] = parameters.HazeWater;
++		memcpy(tail + 8, world_from_clip, 16 * sizeof(float));
++		tail[24] = parameters.HazeSun[0];
++		tail[25] = parameters.HazeSun[1];
++		tail[26] = shroud != NULL ? 1.0f : 0.0f;
++		tail[27] = parameters.HazeSun[3];
++		memcpy(tail + 28, parameters.HazeShroudRect, 4 * sizeof(float));
++		Commands.push_back(haze);
++		PostHazed = true;
++		drew = true;
++	}
++	if (fade_wanted) {
++		// dx11post's Atmosphere_Scene, after his haze at this same
++		// moment: the shroud the frame pushed, translated through the
++		// device's mirror as the haze translates it -- his Draw_Atmosphere
++		// takes the frame's shroud view whether or not his haze ran, and
++		// the snapshot carries this frame's either way.  When none was
++		// set, or its copy cannot be had, the pass runs with the shroud's
++		// weight at zero, his own answer to an unbound shroud -- said out
++		// loud when a set one was refused, as the haze says it.
++		SDL_GPUTexture * shroud = NULL;
++		if (parameters.HazeShroud != NULL) {
++			shroud = Translate_Texture((void *)parameters.HazeShroud);
++			if (shroud == NULL) {
++				static bool reported = false;
++				if (!reported) {
++					reported = true;
++					fprintf(stderr, "post: the atmosphere fade's shroud texture has no SDL copy; the fade runs unshrouded\n");
++				}
++			}
++		}
++		Command fade;
++		memset(&fade, 0, sizeof(fade));
++		fade.IsPostFadePass = true;
++		// The body never samples Source; the depth satisfies the
++		// declaration -- never the destination, which this pass is writing.
++		fade.PostSourceTexture = PostDepthTexture;
++		fade.PostDestTexture = SceneBuffer;
++		fade.PostExtraTexture = PostDepthTexture;
++		fade.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		fade.PostFloatDest = PostFloatScene;
++		fade.PostDestWidth = BackWidth;
++		fade.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(fade.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++		// The block, as dx11post's Draw_Pass fills it for an atmosphere
++		// pass: the tint rides BlurDirection, and the tail is the fade at
++		// c13, the horizon at c14, the world-from-clip at c15, the sun at
++		// c19 with its z overwritten by the shroud-bound flag, the
++		// shroud's rect at c20 and the map's size at c21.
++		fade.PostConstants[4] = parameters.AtmosphereTint[0];
++		fade.PostConstants[5] = parameters.AtmosphereTint[1];
++		fade.PostConstants[6] = parameters.AtmosphereTint[2];
++		fade.PostConstants[7] = 0.0f;
++		float * tail = fade.PostConstantsTail;
++		memcpy(tail + 0, parameters.AtmosphereFade, 4 * sizeof(float));
++		memcpy(tail + 4, parameters.AtmosphereHorizon, 3 * sizeof(float));
++		tail[7] = 0.0f;
++		memcpy(tail + 8, world_from_clip, 16 * sizeof(float));
++		tail[24] = parameters.HazeSun[0];
++		tail[25] = parameters.HazeSun[1];
++		tail[26] = shroud != NULL ? 1.0f : 0.0f;
++		tail[27] = parameters.HazeSun[3];
++		memcpy(tail + 28, parameters.HazeShroudRect, 4 * sizeof(float));
++		tail[32] = parameters.AtmosphereMapSize[0];
++		tail[33] = parameters.AtmosphereMapSize[1];
++		Commands.push_back(fade);
++		PostFaded = true;
++		drew = true;
++	}
++	return drew;
++}
++
++bool SdlGpuFrame::Run_Post_Sky(const SdlPostParameters & parameters,
++	const float world_from_clip[16], bool has_world)
++{
++	if (!PostArmed || SceneBuffer == NULL || !PostSkyArmed) {
++		return false;
++	}
++	if (PostResolved) {
++		return false;	// dx11post's Resolved: the finish already ran this frame
++	}
++	// dx11post's own gates, in his order: the atmosphere's strength --
++	// zero is the option off, and pushAtmosphere zeroes it for a skybox
++	// map, the isometric camera and the classic look alike -- and a world
++	// to read the eye's rays from (his Scene_World_From_Clip guard).
++	if (parameters.AtmosphereFade[2] <= 0.0f || !has_world) {
++		return false;
++	}
++	// The sky texture, translated through the device's mirror as a draw
++	// translates it: the water draws with it every frame, so its copy
++	// exists by now.  No copy, no sky -- the body has nothing to open
++	// into.  Said out loud once, as the haze's shroud refusal is.
++	if (parameters.AtmosphereSky == NULL) {
++		return false;
++	}
++	SDL_GPUTexture * sky = Translate_Texture((void *)parameters.AtmosphereSky);
++	if (sky == NULL) {
++		static bool reported = false;
++		if (!reported) {
++			reported = true;
++			fprintf(stderr, "post: the atmosphere's sky texture has no SDL copy; the sky stays off\n");
++		}
++		return false;
++	}
++	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
++	if (target.Colour != SceneBuffer) {
++		// The draws are not on the scene here, so a sky recorded now would
++		// cover the wrong picture (dx11post's scene-view guard).  Skipped,
++		// and said out loud once, as the occlude's skip is.
++		static bool reported = false;
++		if (!reported) {
++			reported = true;
++			fprintf(stderr, "post: Atmosphere_Sky away from the scene target; the sky is skipped\n");
++		}
++		return false;
++	}
++	Command skyCommand;
++	memset(&skyCommand, 0, sizeof(skyCommand));
++	skyCommand.IsPostSkyPass = true;
++	skyCommand.PostSourceTexture = sky;
++	skyCommand.PostDestTexture = SceneBuffer;
++	skyCommand.PostFloatDest = PostFloatScene;
++	skyCommand.PostDestWidth = BackWidth;
++	skyCommand.PostDestHeight = BackHeight;
++	Fill_Pass_Constants(skyCommand.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++	// The block, as dx11post's Draw_Pass fills it for an atmosphere pass:
++	// the tint rides BlurDirection, and the tail is the fade at c13, the
++	// horizon at c14, the world-from-clip at c15 and the map's size at
++	// c21.  The sun and the shroud rect (c19, c20) stay zero: the sky
++	// body does not read them -- the fade, when it lands, fills its own.
++	skyCommand.PostConstants[4] = parameters.AtmosphereTint[0];
++	skyCommand.PostConstants[5] = parameters.AtmosphereTint[1];
++	skyCommand.PostConstants[6] = parameters.AtmosphereTint[2];
++	skyCommand.PostConstants[7] = 0.0f;
++	float * tail = skyCommand.PostConstantsTail;
++	memcpy(tail + 0, parameters.AtmosphereFade, 4 * sizeof(float));
++	memcpy(tail + 4, parameters.AtmosphereHorizon, 3 * sizeof(float));
++	tail[7] = 0.0f;
++	memcpy(tail + 8, world_from_clip, 16 * sizeof(float));
++	tail[32] = parameters.AtmosphereMapSize[0];
++	tail[33] = parameters.AtmosphereMapSize[1];
++	Commands.push_back(skyCommand);
++	PostSceneUsed = true;
++	return true;
++}
++
++bool SdlGpuFrame::Run_Post_World_Ao(const SdlPostParameters & parameters,
++	const float world_from_clip[16], bool has_world,
++	float projection_x, float projection_y)
++{
++	if (!PostArmed || SceneBuffer == NULL || !PostWorldAoArmed) {
++		return false;
++	}
++	if (PostResolved) {
++		return false;	// dx11post's Resolved: the finish already ran this frame
++	}
++	// dx11post's own gates, in his order: the passes run once (his
++	// Occluded -- set here, it is also what skips the finish's chain AO,
++	// the two never running together), a world to read the depth back
++	// into (his Scene_World_From_Clip guard, in the runtime entry), and
++	// his targets made (World_Occlude_Scene's own refusal when they are
++	// not).  The pipelines for the scene's format ride along: a stage
++	// whose pipeline is missing refuses the whole pass, as his
++	// ShadersReady refuses it.
++	if (PostOccluded || !has_world) {
++		return false;
++	}
++	if (PostWorldAoTargets[0] == NULL || PostWorldAoTargets[1] == NULL) {
++		return false;
++	}
++	if (PostWorldAoGatherPipeline == NULL || PostWorldAoBlurPipeline == NULL
++		|| (PostFloatScene ? PostWorldAoUpsamplePipeline : PostWorldAoUpsamplePipeline8) == NULL) {
++		return false;
++	}
++	if (PostDepthTexture == NULL || !DepthSampleable) {
++		return false;
++	}
++	// The snapshot below is played back by Resolve_Scene_Depth, which
++	// binds SceneDepthPipeline and SceneDepthSampler: create them here,
++	// or do not queue the snapshot at all -- the occlude moment's lesson
++	// (the 1.30.13 boot crash on strong phones).
++	if (!Create_Scene_Depth_Pipeline()) {
++		return false;
++	}
++	// The depth, resolved at this point of the batch -- the Windows
++	// runtime's Resolve_Scene_Depth at the AO entry, which runs before
++	// the passes and whether or not they then refuse.  The resolve reads
++	// the scene's own depth attachment, whatever target the batch is on.
++	{
++		Command snapshot;
++		memset(&snapshot, 0, sizeof(snapshot));
++		snapshot.IsDepthSnapshot = true;
++		snapshot.PostDepthSnapshot = true;
++		snapshot.BlitSource = DepthStencil;
++		snapshot.BlitDestination = PostDepthTexture;
++		snapshot.Rect[2] = (int32_t)BackWidth;
++		snapshot.Rect[3] = (int32_t)BackHeight;
++		Commands.push_back(snapshot);
++	}
++	const SdlTarget target = TargetSet ? CurrentTarget : Back_Buffer_Target();
++	if (target.Colour != SceneBuffer) {
++		// The draws are not on the scene here, so a pass recorded now
++		// would multiply the wrong picture (dx11post's scene-view guard:
++		// his current target must be his scene target).  The depth above
++		// still resolved, as his does.  Skipped, and said out loud once a
++		// frame, as the occlude's skip is.
++		if (!PostWorldAoWarned) {
++			PostWorldAoWarned = true;
++			fprintf(stderr, "post: Ambient_Occlusion away from the scene target; the world ao is skipped this frame\n");
++		}
++		return false;
++	}
++	// The shroud, translated through the device's mirror as a draw
++	// translates it: the terrain draws with it every frame, so its copy
++	// exists by now.  When none was set, or its copy cannot be had, the
++	// gather runs with the shroud's weight at zero -- dx11post's own
++	// answer to an unbound shroud (Draw_Pass writes the bound flag from
++	// the view's presence) -- said out loud when a set one was refused.
++	SDL_GPUTexture * shroud = NULL;
++	if (parameters.HazeShroud != NULL) {
++		shroud = Translate_Texture((void *)parameters.HazeShroud);
++		if (shroud == NULL) {
++			static bool reported = false;
++			if (!reported) {
++				reported = true;
++				fprintf(stderr, "post: the world ao's shroud texture has no SDL copy; the world ao runs unshrouded\n");
++			}
++		}
++	}
++	// The block's tail, shared by the four passes, as Draw_Pass fills it
++	// for a world pass: the haze's own fields, the world-from-clip, the
++	// sun with its z overwritten by the shroud-bound flag, the shroud's
++	// rect, and the projection's scales the runtime handed over.
++	auto fill_tail = [&](Command & command) {
++		float * tail = command.PostConstantsTail;
++		tail[0] = parameters.HazeTop;
++		tail[1] = parameters.HazeThickness;
++		tail[2] = parameters.HazeStrength;
++		tail[3] = parameters.HazeReach;
++		tail[4] = parameters.HazeColour[0];
++		tail[5] = parameters.HazeColour[1];
++		tail[6] = parameters.HazeColour[2];
++		tail[7] = parameters.HazeWater;
++		memcpy(tail + 8, world_from_clip, 16 * sizeof(float));
++		tail[24] = parameters.HazeSun[0];
++		tail[25] = parameters.HazeSun[1];
++		tail[26] = shroud != NULL ? 1.0f : 0.0f;
++		tail[27] = parameters.HazeSun[3];
++		memcpy(tail + 28, parameters.HazeShroudRect, 4 * sizeof(float));
++		tail[32] = projection_x;
++		tail[33] = projection_y;
++		tail[34] = 0.0f;
++		tail[35] = 0.0f;
++	};
++	// The gather: the depth at full size keys it (its constants carry
++	// the full size, as Draw_Pass writes the source's for a pass whose
++	// Extra is the full depth), into the pair's first target at half
++	// size.  The bodies never sample Source; the depth satisfies the
++	// declaration -- never the destination, which this pass is writing.
++	{
++		Command gather;
++		memset(&gather, 0, sizeof(gather));
++		gather.IsPostWorldAoPass = true;
++		gather.PostWorldAoStage = 1;
++		gather.PostSourceTexture = PostDepthTexture;
++		gather.PostDestTexture = PostWorldAoTargets[0];
++		gather.PostExtraTexture = PostDepthTexture;
++		gather.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		gather.PostDestWidth = PostWorldAoWidth;
++		gather.PostDestHeight = PostWorldAoHeight;
++		Fill_Pass_Constants(gather.PostConstants, BackWidth, BackHeight, 0.0f, 0.0f, parameters, false);
++		fill_tail(gather);
++		Commands.push_back(gather);
++	}
++	// The two blurs, across then down, ping-ponging the pair; their
++	// constants carry the half size and the integer step, as Draw_Pass
++	// writes a world pass's BlurDirection.
++	{
++		Command blur;
++		memset(&blur, 0, sizeof(blur));
++		blur.IsPostWorldAoPass = true;
++		blur.PostWorldAoStage = 2;
++		blur.PostSourceTexture = PostWorldAoTargets[0];
++		blur.PostDestTexture = PostWorldAoTargets[1];
++		blur.PostExtraTexture = PostDepthTexture;
++		blur.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		blur.PostDestWidth = PostWorldAoWidth;
++		blur.PostDestHeight = PostWorldAoHeight;
++		Fill_Pass_Constants(blur.PostConstants, PostWorldAoWidth, PostWorldAoHeight, 1.0f, 0.0f, parameters, false);
++		fill_tail(blur);
++		Commands.push_back(blur);
++	}
++	{
++		Command blur;
++		memset(&blur, 0, sizeof(blur));
++		blur.IsPostWorldAoPass = true;
++		blur.PostWorldAoStage = 3;
++		blur.PostSourceTexture = PostWorldAoTargets[1];
++		blur.PostDestTexture = PostWorldAoTargets[0];
++		blur.PostExtraTexture = PostDepthTexture;
++		blur.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		blur.PostDestWidth = PostWorldAoWidth;
++		blur.PostDestHeight = PostWorldAoHeight;
++		Fill_Pass_Constants(blur.PostConstants, PostWorldAoWidth, PostWorldAoHeight, 0.0f, 1.0f, parameters, false);
++		fill_tail(blur);
++		Commands.push_back(blur);
++	}
++	// The upsample: the blurred factor back over the scene target at
++	// full size, multiplied; its constants carry the half size, the
++	// source it reads, as Draw_Pass writes them.
++	{
++		Command upsample;
++		memset(&upsample, 0, sizeof(upsample));
++		upsample.IsPostWorldAoPass = true;
++		upsample.PostWorldAoStage = 4;
++		upsample.PostSourceTexture = PostWorldAoTargets[0];
++		upsample.PostDestTexture = SceneBuffer;
++		upsample.PostExtraTexture = PostDepthTexture;
++		upsample.PostShroudTexture = shroud != NULL ? shroud : PostDepthTexture;
++		upsample.PostFloatDest = PostFloatScene;
++		upsample.PostDestWidth = BackWidth;
++		upsample.PostDestHeight = BackHeight;
++		Fill_Pass_Constants(upsample.PostConstants, PostWorldAoWidth, PostWorldAoHeight, 0.0f, 0.0f, parameters, false);
++		fill_tail(upsample);
++		Commands.push_back(upsample);
++	}
++	PostOccluded = true;	// dx11post's Occluded: the finish's AO is skipped
++	return true;
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index d2c1a9e..c12a726 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -539,7 +539,7 @@ private:
+ 	/// copy_pass (the first submitted segment carries it for the whole batch).
+ 	/// Step 2's stage segments record the one batch through this.
+ 	bool Record_Batch_Range(struct SDL_GPUCommandBuffer * commands, size_t begin, size_t end, bool copy_pass);
+-	bool Record_Passes(struct SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream);
++	bool Record_Passes(struct SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream, size_t begin, size_t end);
+ 	/// A serialized run's batch, submitted in stage segments -- the scene's
+ 	/// commands, the bloom passes, the composite, and what follows it -- so each
+ 	/// segment's fence wait names its stage (v1.30 step 2).  The caller ends
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index b2059d7..a360748 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -352,83 +352,97 @@ void SdlGpuFrame::End_Batch()
+ // all from one transfer buffer.  Then the passes.
+ bool SdlGpuFrame::Record_Batch(SDL_GPUCommandBuffer * commands)
+ {
+-	if (Commands.empty() && Uploads.empty()) {
++	return Record_Batch_Range(commands, 0, Commands.size(), true);
++}
++
++// One range of the batch (Submit_Batch_Segments' segments): the copy pass
++// rides only the range that asks for it (the first one submitted); the
++// passes are the range's own.  The staging stream and the upload bytes are
++// the whole batch's, whichever range carries them up.
++bool SdlGpuFrame::Record_Batch_Range(SDL_GPUCommandBuffer * commands, size_t begin, size_t end, bool copy_pass)
++{
++	if (begin == end && !copy_pass) {
+ 		return true;
+ 	}
+-	const uint32_t stream_size = (uint32_t)((StreamBytes.size() + 3) & ~(size_t)3);
+-	const uint32_t upload_base = (uint32_t)((stream_size + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1));
+-	const uint32_t total = upload_base + (uint32_t)UploadBytes.size();
+-	if (total > 0) {
+-		if (TransferSize < total) {
+-			if (Transfer != NULL) SDL_ReleaseGPUTransferBuffer(GpuDevice, Transfer);
+-			TransferSize = total + total / 2;
+-			SDL_GPUTransferBufferCreateInfo info;
+-			SDL_zero(info);
+-			info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+-			info.size = TransferSize;
+-			Transfer = SDL_CreateGPUTransferBuffer(GpuDevice, &info);
+-			if (Transfer == NULL) {
+-				TransferSize = 0;
+-				return false;
++	if (copy_pass && Commands.empty() && Uploads.empty()) {
++		return true;
++	}
++	if (copy_pass) {
++		const uint32_t stream_size = (uint32_t)((StreamBytes.size() + 3) & ~(size_t)3);
++		const uint32_t upload_base = (uint32_t)((stream_size + STAGING_ALIGNMENT - 1) & ~(STAGING_ALIGNMENT - 1));
++		const uint32_t total = upload_base + (uint32_t)UploadBytes.size();
++		if (total > 0) {
++			if (TransferSize < total) {
++				if (Transfer != NULL) SDL_ReleaseGPUTransferBuffer(GpuDevice, Transfer);
++				TransferSize = total + total / 2;
++				SDL_GPUTransferBufferCreateInfo info;
++				SDL_zero(info);
++				info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
++				info.size = TransferSize;
++				Transfer = SDL_CreateGPUTransferBuffer(GpuDevice, &info);
++				if (Transfer == NULL) {
++					TransferSize = 0;
++					return false;
++				}
+ 			}
+-		}
+-		if (StreamBufferSize < stream_size) {
+-			if (StreamBuffer != NULL) SDL_ReleaseGPUBuffer(GpuDevice, StreamBuffer);
+-			StreamBufferSize = stream_size + stream_size / 2;
+-			SDL_GPUBufferCreateInfo info;
+-			SDL_zero(info);
+-			info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_INDEX;
+-			info.size = StreamBufferSize;
+-			StreamBuffer = SDL_CreateGPUBuffer(GpuDevice, &info);
+-			if (StreamBuffer == NULL) {
+-				StreamBufferSize = 0;
++			if (StreamBufferSize < stream_size) {
++				if (StreamBuffer != NULL) SDL_ReleaseGPUBuffer(GpuDevice, StreamBuffer);
++				StreamBufferSize = stream_size + stream_size / 2;
++				SDL_GPUBufferCreateInfo info;
++				SDL_zero(info);
++				info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_INDEX;
++				info.size = StreamBufferSize;
++				StreamBuffer = SDL_CreateGPUBuffer(GpuDevice, &info);
++				if (StreamBuffer == NULL) {
++					StreamBufferSize = 0;
++					return false;
++				}
++			}
++			// Cycled: the batch before may still be reading the last contents.
++			uint8_t * mapped = (uint8_t *)SDL_MapGPUTransferBuffer(GpuDevice, Transfer, true);
++			if (mapped == NULL) {
+ 				return false;
+ 			}
+-		}
+-		// Cycled: the batch before may still be reading the last contents.
+-		uint8_t * mapped = (uint8_t *)SDL_MapGPUTransferBuffer(GpuDevice, Transfer, true);
+-		if (mapped == NULL) {
+-			return false;
+-		}
+-		if (!StreamBytes.empty()) memcpy(mapped, &StreamBytes[0], StreamBytes.size());
+-		if (!UploadBytes.empty()) memcpy(mapped + upload_base, &UploadBytes[0], UploadBytes.size());
+-		SDL_UnmapGPUTransferBuffer(GpuDevice, Transfer);
++			if (!StreamBytes.empty()) memcpy(mapped, &StreamBytes[0], StreamBytes.size());
++			if (!UploadBytes.empty()) memcpy(mapped + upload_base, &UploadBytes[0], UploadBytes.size());
++			SDL_UnmapGPUTransferBuffer(GpuDevice, Transfer);
+ 
+-		SDL_GPUCopyPass * copy = SDL_BeginGPUCopyPass(commands);
+-		if (copy == NULL) {
+-			return false;
+-		}
+-		if (stream_size > 0) {
+-			SDL_GPUTransferBufferLocation source = { Transfer, 0 };
+-			SDL_GPUBufferRegion region = { StreamBuffer, 0, stream_size };
+-			SDL_UploadToGPUBuffer(copy, &source, &region, true);
+-		}
+-		for (size_t i = 0; i < Uploads.size(); ++i) {
+-			const Upload & upload = Uploads[i];
+-			if (upload.Buffer != NULL) {
+-				SDL_GPUTransferBufferLocation source = { Transfer, upload_base + upload.Offset };
+-				SDL_GPUBufferRegion region = { upload.Buffer, 0, upload.Size };
++			SDL_GPUCopyPass * copy = SDL_BeginGPUCopyPass(commands);
++			if (copy == NULL) {
++				return false;
++			}
++			if (stream_size > 0) {
++				SDL_GPUTransferBufferLocation source = { Transfer, 0 };
++				SDL_GPUBufferRegion region = { StreamBuffer, 0, stream_size };
+ 				SDL_UploadToGPUBuffer(copy, &source, &region, true);
+ 			}
+-			else {
+-				SDL_GPUTextureTransferInfo source;
+-				SDL_zero(source);
+-				source.transfer_buffer = Transfer;
+-				source.offset = upload_base + upload.Offset;
+-				SDL_GPUTextureRegion region;
+-				SDL_zero(region);
+-				region.texture = upload.Texture;
+-				region.mip_level = upload.Level;
+-				region.w = upload.Width;
+-				region.h = upload.Height;
+-				region.d = 1;
+-				// Only a complete replacement may discard the old backing texture.
+-				SDL_UploadToGPUTexture(copy, &source, &region, upload.CycleTexture);
++			for (size_t i = 0; i < Uploads.size(); ++i) {
++				const Upload & upload = Uploads[i];
++				if (upload.Buffer != NULL) {
++					SDL_GPUTransferBufferLocation source = { Transfer, upload_base + upload.Offset };
++					SDL_GPUBufferRegion region = { upload.Buffer, 0, upload.Size };
++					SDL_UploadToGPUBuffer(copy, &source, &region, true);
++				}
++				else {
++					SDL_GPUTextureTransferInfo source;
++					SDL_zero(source);
++					source.transfer_buffer = Transfer;
++					source.offset = upload_base + upload.Offset;
++					SDL_GPUTextureRegion region;
++					SDL_zero(region);
++					region.texture = upload.Texture;
++					region.mip_level = upload.Level;
++					region.w = upload.Width;
++					region.h = upload.Height;
++					region.d = 1;
++					// Only a complete replacement may discard the old backing texture.
++					SDL_UploadToGPUTexture(copy, &source, &region, upload.CycleTexture);
++				}
+ 			}
++			SDL_EndGPUCopyPass(copy);
+ 		}
+-		SDL_EndGPUCopyPass(copy);
+ 	}
+-	return Record_Passes(commands, StreamBuffer);
++	return Record_Passes(commands, StreamBuffer, begin, end);
+ }
+ 
+ // A pass over the target with these load operations.
+@@ -539,7 +553,7 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
+ // blit, a whole-target clear, a change of target, or the end.  A clear that no draw on its target
+ // follows gets a pass of its own.  Every pass has a depth-stencil: a pipeline's depth format is always
+ // the frame's, and a draw with no depth surface bound has its depth state off instead.
+-bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream)
++bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream, size_t begin, size_t end)
+ {
+ 	SDL_GPURenderPass * pass = NULL;
+ 	uint32_t pass_target = 0;
+@@ -555,19 +569,19 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 	uint32_t pushed_water_pixel[SdlRecordedDraw::WATER_PIXEL_BLOCKS];
+ 	memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
+ 
+-	for (size_t i = 0; i <= Commands.size(); ++i) {
+-		const bool end = i == Commands.size();
+-		const Command * command = end ? NULL : &Commands[i];
+-		const bool transfer = !end && (command->IsBlit || command->IsDepthSnapshot);
+-		const bool whole_clear = !end && !command->IsDraw && !command->IsRect && !transfer;
++	for (size_t i = begin; i <= end; ++i) {
++		const bool at_end = i == end;
++		const Command * command = at_end ? NULL : &Commands[i];
++		const bool transfer = !at_end && (command->IsBlit || command->IsDepthSnapshot);
++		const bool whole_clear = !at_end && !command->IsDraw && !command->IsRect && !transfer;
+ 
+ 		// A pass ends at a blit, at a whole-target clear, at a change of target, and at the end.
+-		if (pass != NULL && (end || transfer || whole_clear || command->Target != pass_target)) {
++		if (pass != NULL && (at_end || transfer || whole_clear || command->Target != pass_target)) {
+ 			SDL_EndGPURenderPass(pass);
+ 			pass = NULL;
+ 		}
+ 		// A waiting clear whose target is not the next thing drawn into gets a pass of its own.
+-		if (pending && (end || transfer || command->Target != pending_target)) {
++		if (pending && (at_end || transfer || command->Target != pending_target)) {
+ 			if (!Begin_Pass(commands, Targets[pending_target], clear_colour, clear_depth, clear_stencil, argb, z,
+ 				stencil_value, &pass)) {
+ 				return false;
+@@ -576,7 +590,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			pass = NULL;
+ 			pending = clear_colour = clear_depth = clear_stencil = false;
+ 		}
+-		if (end) {
++		if (at_end) {
+ 			break;
+ 		}
+ 		if (command->IsDepthSnapshot) {
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
+index 5779ef8..39546d7 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
+@@ -373,7 +373,8 @@ bool resolve( const char *face, bool bold, std::string &path, bool &fileIsBold,
+ 			fprintf( stderr, "GlyphRasteriser: Android face '%s'%s -> %s\n", face, bold ? " bold" : "", found ? path.c_str() : "NO FILE" );
+ 		}
+ 		return found;
+-	}#else
++	}
++#else
+ 	const char *directory = "/System/Library/Fonts/Supplemental/";
+ 	if (bold && s.macBold != NULL && fileExists( (std::string( directory ) + s.macBold).c_str() ))
+ 	{
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp b/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
+index 128e80d..8d134cb 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/Audio/simpleplayer.cpp
+@@ -17,8 +17,8 @@
+ */
+ 
+ 
+-#include "Common/SimplePlayer.h"
+-#include "Common/URLLaunch.h"
++#include "Common/simpleplayer.h"
++#include "Common/urllaunch.h"
+ 
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp b/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
+index 3e01f13..2abe264 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/Audio/urllaunch.cpp
+@@ -17,7 +17,7 @@
+ */
+ 
+ 
+-#include "Common/URLLaunch.h"
++#include "Common/urllaunch.h"
+ 
+ #define FILE_PREFIX     L"file://"
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
+index de06c87..eec972e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameNetwork/GameSpyGameInfo.cpp
+@@ -33,7 +33,7 @@
+ #include "Common/Player.h"
+ #include "Common/PlayerList.h"
+ #include "Common/RandomValue.h"
+-#include "Common/Scorekeeper.h"
++#include "Common/ScoreKeeper.h"
+ #include "GameClient/Shell.h"
+ #include "GameClient/GameText.h"
+ #include "GameNetwork/GameSpy/PeerDefs.h"
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
+index 42d31ff..cc40dde 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
+@@ -29,7 +29,7 @@
+ // reaches both the Direct3D 11 frame and -d3d9.
+ 
+ #include "Common/FileSystem.h"
+-#include "Common/File.h"
++#include "Common/file.h"
+ #include "Common/GameCommon.h"
+ #include "Common/GameEngine.h"
+ #include "Common/GlobalData.h"
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp
+index 7f86e1a..766abaf 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp
+@@ -544,6 +544,8 @@ void Direct3D11_Set_Haze_Shroud(struct IDirect3DBaseTexture9 * texture, const fl
+ {
+ 	DX11Post_Set_Haze_Shroud((ID3D11ShaderResourceView *)texture, rect);
+ }
++void Direct3D11_Set_Shroud(struct IDirect3DBaseTexture9 *, float, bool, float, bool) {}
++void Direct3D11_Prepare_Shroud() {}
+ void Direct3D11_Set_Atmosphere(const float horizon[3], const float tint[3], float start, float scale,
+ 	float strength, float ground, float map_width, float map_height, struct IDirect3DBaseTexture9 * sky)
+ {
+@@ -663,6 +665,11 @@ bool Direct3D11_Lights_Per_Pixel()
+ 	return LightsReceiverFn != NULL && LightsReceiverFn();
+ }
+ 
++void Direct3D11_Set_Terrain_Relight(bool) {}
++void Direct3D11_Set_Terrain_Light(const float *) {}
++bool Direct3D11_Set_Terrain_Heights(const unsigned char *, unsigned, unsigned) { return false; }
++bool Direct3D11_Holds_Terrain_Heights() { return false; }
++
+ bool Direct3D11_Hemi_Ambient()
+ {
+ 	return LightsHemiAmbient;
+@@ -802,6 +809,7 @@ void Direct3D11_Ambient_Occlusion()
+ // sends it from the shader's GLOW_ENABLE bit as each shader lands, and the
+ // device reads it back (Direct3D11_Glow_Draw) when it resolves a draw, as the
+ // backend's Additive_Glow reads its own.
++void Direct3D11_Shroud_Memory() {}
+ void Direct3D11_Set_Glow_Draw(bool glow) { GlowDrawState = glow; }void Direct3D11_Set_Scene_Stand_In(struct IDirect3DBaseTexture9 *, struct IDirect3DSurface9 *) {}
+ 
+ void Direct3D11_Mark_Surface_Dirty(struct IDirect3DSurface9 *) {}
