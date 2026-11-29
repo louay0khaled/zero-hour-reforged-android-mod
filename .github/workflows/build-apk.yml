@@ -241,7 +241,7 @@ jobs:
           # seven Direct3D11_* POSIX stubs in dx11runtime_posix.cpp (shroud
           # and terrain heights/light/relight -- no-ops off Windows by
           # upstream's own design).
-          grep -q "void SdlGpuFrame::Run_Post_Chain" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "bool SdlGpuFrame::Run_Post_Chain" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
           grep -q "bool Direct3D11_Holds_Terrain_Heights" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
