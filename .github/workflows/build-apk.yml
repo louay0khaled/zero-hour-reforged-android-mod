@@ -235,6 +235,14 @@ jobs:
           # and Linux does not (run #4: 'Common/File.h' file not found --
           # the header on disk is Common/file.h).
           grep -q '#include "Common/file.h"' "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp"
+          # v5: the supplement also restores the post-chain definitions the
+          # shipped c4 lost (run #5's rfx_game link failure: Run_Post_Chain
+          # and its siblings, called by SdlPostChain.cpp) and upstream's
+          # seven Direct3D11_* POSIX stubs in dx11runtime_posix.cpp (shroud
+          # and terrain heights/light/relight -- no-ops off Windows by
+          # upstream's own design).
+          grep -q "void SdlGpuFrame::Run_Post_Chain" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "bool Direct3D11_Holds_Terrain_Heights" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
