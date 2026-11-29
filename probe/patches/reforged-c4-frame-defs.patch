@@ -339,3 +339,17 @@ index b2059d7..a360748 100644
  			break;
  		}
  		if (command->IsDepthSnapshot) {
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
+index 5779ef8..39546d7 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/glyphrasteriser.cpp
+@@ -373,7 +373,8 @@ bool resolve( const char *face, bool bold, std::string &path, bool &fileIsBold,
+ 			fprintf( stderr, "GlyphRasteriser: Android face '%s'%s -> %s\n", face, bold ? " bold" : "", found ? path.c_str() : "NO FILE" );
+ 		}
+ 		return found;
+-	}#else
++	}
++#else
+ 	const char *directory = "/System/Library/Fonts/Supplemental/";
+ 	if (bold && s.macBold != NULL && fileExists( (std::string( directory ) + s.macBold).c_str() ))
+ 	{
