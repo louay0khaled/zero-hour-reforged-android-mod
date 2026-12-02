@@ -635,16 +635,24 @@ edit(MANIFEST, [(
 # is the host's), with fail-fast asserts.
 import re as _re
 _manifest = open(MANIFEST, encoding='utf-8').read()
-_app_tags = _re.findall(r'<application\b[^>]*>', _manifest)
-if len(_app_tags) != 1:
-    sys.exit(f'phase3: manifest <application> count != 1 ({len(_app_tags)})')
-if 'android:appCategory' in _app_tags[0]:
-    if 'android:appCategory="game"' not in _app_tags[0]:
+# The host manifest mentions <application> inside an XML comment, so
+# count only matches outside comment spans (runs #94/#95 failed here).
+_comment_spans = [m.span() for m in _re.finditer(r'<!--.*?-->', _manifest, _re.S)]
+def _in_comment(pos):
+    return any(a <= pos < b for a, b in _comment_spans)
+_app_matches = [m for m in _re.finditer(r'<application\b[^>]*>', _manifest)
+                if not _in_comment(m.start())]
+if len(_app_matches) != 1:
+    sys.exit(f'phase3: manifest <application> count != 1 ({len(_app_matches)})')
+_app_tag = _app_matches[0].group(0)
+if 'android:appCategory' in _app_tag:
+    if 'android:appCategory="game"' not in _app_tag:
         sys.exit('phase3: manifest appCategory present but not game')
+    print('manifest already appCategory=game')
 else:
-    _manifest = _re.sub(r'(<application\b[^>]*?)(\s*>)',
-                        r'\1 android:appCategory="game"\2',
-                        _manifest, count=1)
+    _a, _b = _app_matches[0].span()
+    _manifest = (_manifest[:_b - 1] + ' android:appCategory="game"'
+                 + _manifest[_b - 1:])
     open(MANIFEST, 'w', encoding='utf-8').write(_manifest)
     print('edited', os.path.relpath(MANIFEST, SRC), '(appCategory=game)')
 
