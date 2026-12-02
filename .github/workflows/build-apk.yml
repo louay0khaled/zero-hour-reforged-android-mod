@@ -359,6 +359,14 @@ jobs:
           grep -q "HudLayoutForScreenScaled" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp"
           grep -q "cameoRows" "$SRC/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h"
           grep -q "s_cameoRows" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp"
+          # c8 (measurement round): draw-call census in the prof.flag
+          # profiler -- draws/instances/vertices/binds per frame, the
+          # numbers that decide between instancing and resolution.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c8-measure.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c8-measure.patch"
+          grep -q "Take_Draw_Stats" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h"
+          grep -q "DrawStatsAccum" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          grep -q "scene draws/frame" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
