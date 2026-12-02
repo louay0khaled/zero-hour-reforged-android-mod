@@ -2085,7 +2085,7 @@ PRODUCT_STRINGS_EN = [
     ('setup_render_scale_85', '85%'),
     ('setup_render_scale_75', '75%'),
     ('setup_render_scale_50', '50%'),
-    ('setup_interface_scale_note', 'Menus and the control bar grow up to their own limits (about 1.25x-1.6x); the match lobby keeps its authored size.'),
+    ('setup_interface_scale_note', 'The control bar grows as one whole piece, star button included, until its panels meet (about 1.25x on wide phones); menus grow to their own limits and the match lobby keeps its authored size.'),
 ]
 PRODUCT_STRINGS_AR = [
     ('setup_card_gfx_preset', 'الرسومات'),
@@ -2114,7 +2114,7 @@ PRODUCT_STRINGS_AR = [
     ('setup_render_scale_full', 'كاملة 100٪'),
     ('setup_render_scale_85', '85٪'),
     ('setup_render_scale_75', '75٪'),
-    ('setup_interface_scale_note', 'القوائم وشريط التحكم يكبران حتى حدودهما الخاصة (نحو 1.25-1.6 ضعف)؛ قاعة المباراة تبقى بحجمها الأصلي'),
+    ('setup_interface_scale_note', 'شريط التحكم يكبر قطعة واحدة كاملة، وزر النجوم معه، حتى تلتقي أجزاؤه (نحو 1.25 ضعف على الشاشات العريضة)؛ القوائم تكبر حتى حدودها وقاعة المباراة تبقى بحجمها الأصلي'),
 ]
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):

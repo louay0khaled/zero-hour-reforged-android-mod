@@ -1,0 +1,939 @@
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h b/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
+index 2c4f380..46919cb 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
+@@ -153,6 +153,10 @@ Bool GameEngine_mayStartAnotherCatchupTick( Int ticksSoFar, Int maxTicks, Real e
+ /** Whether one more tick, about as long as the last, leaves this pass's picture inside a 60 Hz frame.
+ 	A pass already past it is late whatever runs next, so it pays its debt under the budget above. */
+ Bool GameEngine_catchupTickFitsPicture( Real passSoFarMS, Real lastTickMS );
++Bool GameEngine_catchupTickFitsPicture( Real passSoFarMS, Real lastTickMS, Real pictureMS );
++#ifndef _WIN32
++extern Real TheBenchLogicTickMeanMS;	///< the logic tick's recent mean cost (the quality governor reads it)
++#endif
+ 
+ /** Milliseconds since this pass, or its last extra picture, began. */
+ Real GameEngine_msSincePassStart( void );
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/GlobalData.h b/GeneralsMD/Code/GameEngine/Include/Common/GlobalData.h
+index 73157f7..ab00190 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/GlobalData.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/GlobalData.h
+@@ -151,8 +151,17 @@ public:
+ 	/// unless -noDynamicLOD turned it off.  Read this, not m_enableDynamicLOD, wherever the running game
+ 	/// acts on it; m_enableDynamicLOD is the preference the options menu shows and saves.
+ 	Bool isDynamicLODEnabled() const { return m_enableDynamicLOD && !m_noDynamicLODOverride; }
+-	/// The particle ceiling in force: -particlecap's, or the options slider's MaxParticleCount.
+-	Int getEffectiveParticleCap() const { return (m_particleCapOverride > 0) ? m_particleCapOverride : m_maxParticleCount; }
++	/// The particle ceiling in force: -particlecap's, or the options slider's MaxParticleCount,
++	/// lowered by the quality governor's ceiling while it holds one (never raised by it).
++	Int getEffectiveParticleCap() const
++	{
++		const Int base = (m_particleCapOverride > 0) ? m_particleCapOverride : m_maxParticleCount;
++		return (m_governorParticleCap > 0 && m_governorParticleCap < base) ? m_governorParticleCap : base;
++	}
++	/// The quality governor's particle ceiling (0: none).  Crowding spawns particles
++	/// faster than any slider setting anticipates; the governor lowers the ceiling
++	/// while frame work will not fit the panel's budget and lifts it when it does.
++	void setGovernorParticleCap( Int cap ) { m_governorParticleCap = cap; }
+ 	/// The Direct3D 11 particle ring in force: -gpuparticles' (0 included, which is off), or the detail preset's.
+ 	Int getEffectiveGpuParticleCapacity() const { return (m_gpuParticleCapacityOverride >= 0) ? m_gpuParticleCapacityOverride : m_gpuParticleCapacity; }
+ 
+@@ -256,6 +265,7 @@ public:
+ 	Bool m_particleGroundBounce;	// "-particlebounce": terrain collision on for every particle system
+ 	Real m_smokeThickness;				// "-smoke": how much longer and thicker every smoke system runs, 0 for shipped behaviour
+ 	Int  m_particleCapOverride;		// "-particlecap": stand in for the options slider's MaxParticleCount, 0 to use it
++	Int  m_governorParticleCap;			// the quality governor's ceiling over the particle cap, 0 for none
+ 	Int  m_gpuParticleCapacity;		// spawn-record slots in the Direct3D 11 particle ring, the detail preset's GpuParticleCapacity; 0 keeps every particle on the CPU
+ 	Int  m_gpuParticleCapacityOverride;	// "-gpuparticles": stand in for the preset's ring for one run, -1 to use it
+ 	Bool m_gpuParticleCheck;			// "-gpuparticlecheck": run the CPU path beside the GPU one and log the closed form's largest error
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBar.h b/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBar.h
+index 42baae5..ec99add 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBar.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBar.h
+@@ -1780,6 +1780,14 @@ extern Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight );	//
+ enum { CONTROL_BAR_HUD_PERCENT = 70 };
+ extern Real ControlBarHudScale( void );
+ extern Real ControlBarHudScaleFor( Int displayWidth, Int displayHeight );
++
++/** How far past its 100% size the owner's interface size grows the control bar on a
++	* screen this size: one uniform factor for the whole bar (all three pieces, the
++	* general's star tab and the power bar resting on it), driven by the interface-size
++	* setting and the bar-height cap alone -- never by the display's horizontal
++	* stretch.  The only other limit is physical: the pieces may grow until they
++	* meet, and no further.  1 at interface size 100%. */
++extern Real ControlBarBarGrowthFor( Int displayWidth, Int displayHeight );
+ /** The text lists drawn over the battlefield, authored at the uniform scale's size: the HUD scale
+ 	* over CONTROL_BAR_HUD_PERCENT, so they are what they were at 1920x1080 at every resolution. */
+ extern Real ControlBarHudPageScale( void );
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+index 2b69cb7..7b306ec 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+@@ -88,6 +88,7 @@ public:
+ 	virtual void setHeight( UnsignedInt height );									///< Sets the height of the display
+ 	virtual UnsignedInt getWidth( void ) { return m_width; }			///< Returns the width of the display
+ 	virtual UnsignedInt getHeight( void ) { return m_height; }		///< Returns the height of the display
++	virtual Int getRefreshRateHz( void ) { return 60; }				///< The panel's refresh in Hz; a device that cannot say answers 60
+ 	virtual void setBitDepth( UnsignedInt bitDepth ) { m_bitDepth = bitDepth; }
+ 	virtual UnsignedInt getBitDepth( void ) { return m_bitDepth; }
+ 	virtual void setWindowed( Bool windowed ) { m_windowed = windowed; }  ///< set windowd/fullscreen flag
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+index dc3acf0..812ee78 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+@@ -1960,12 +1960,20 @@ Bool GameEngine_mayStartAnotherCatchupTick( Int ticksSoFar, Int maxTicks, Real e
+ 	return elapsedMsInLoop < LOGIC_CATCHUP_BUDGET_MS;
+ }
+ 
+-/* The debt survives on the accumulator and a pass under 16.7 ms earns less than a tick, so frames that
+-	 fit drain it on their own; only a pass over the line can build it, and that one is still paid. */
++/* The debt survives on the accumulator and a pass under one picture earns less than a tick, so frames that
++	 fit drain it on their own; only a pass over the line can build it, and that one is still paid.  The
++	 picture is the panel's own refresh interval: 16.7ms was a 60Hz panel's budget worn by every screen,
++	 and on a 120Hz phone it let a catch-up tick start with 8.3ms of picture already spent. */
++Bool GameEngine_catchupTickFitsPicture( Real passSoFarMS, Real lastTickMS, Real pictureMS )
++{
++	if( pictureMS <= 0.0f )
++		pictureMS = 16.7f;
++	return passSoFarMS >= pictureMS || passSoFarMS + lastTickMS * 1.25f < pictureMS;
++}
++
+ Bool GameEngine_catchupTickFitsPicture( Real passSoFarMS, Real lastTickMS )
+ {
+-	const Real PICTURE_MS = 16.7f;
+-	return passSoFarMS >= PICTURE_MS || passSoFarMS + lastTickMS * 1.25f < PICTURE_MS;
++	return GameEngine_catchupTickFitsPicture( passSoFarMS, lastTickMS, 16.7f );
+ }
+ 
+ /* R1, smooth motion: when the last logic tick was due and how long a tick lasts, so the renderer can
+@@ -2077,6 +2085,11 @@ static Real s_benchLogicWorstMs = 0.0f;
+ static Real s_benchDroppedMs = 0.0f;
+ static Real s_benchDroppedTotalMs = 0.0f;
+ 
++// The logic tick's recent mean cost, for the quality governor: it tells a
++// render-bound frame (post and render scale buy time) from a logic-bound
++// one (only the simulation's own budgets do).  Smoothed per pass.
++Real TheBenchLogicTickMeanMS = 0.0f;
++
+ static void benchLogicNoteDropped( Real ms )
+ {
+ 	if (ms > 0.0f)
+@@ -2088,15 +2101,33 @@ static void benchLogicNoteDropped( Real ms )
+ 
+ static void benchLogicNotePass( Int ticks, Real tickMs, Real worstTickMs )
+ {
++	if (ticks > 0)
++	{
++		const Real passMean = tickMs / (Real)ticks;
++		TheBenchLogicTickMeanMS = TheBenchLogicTickMeanMS > 0.0f
++			? TheBenchLogicTickMeanMS * 0.9f + passMean * 0.1f : passMean;
++	}
++	// A single tick past 100ms is the crowding failure's signature: name it
++	// with the object count while it happens, so a run log from a phone
++	// that exited under extreme crowding says how crowded it was.
++	if (worstTickMs > 100.0f)
++	{
++		fprintf(stderr, "[bench] LONG TICK %.1f ms objects=%u frame=%u\n",
++			(double)worstTickMs,
++			TheGameLogic ? TheGameLogic->getObjectCount() : 0,
++			TheGameLogic ? TheGameLogic->getFrame() : 0);
++		fflush(stderr);
++	}
+ 	s_benchLogicTicks += (UnsignedInt)ticks;
+ 	s_benchLogicMs += tickMs;
+ 	if (worstTickMs > s_benchLogicWorstMs)
+ 		s_benchLogicWorstMs = worstTickMs;
+ 	if (s_benchLogicTicks >= 3600)
+ 	{
+-		fprintf(stderr, "[bench] logic ticks=%u mean %.2f ms worst %.2f ms | dropped %.1f ms this window, %.1f ms total\n",
++		fprintf(stderr, "[bench] logic ticks=%u mean %.2f ms worst %.2f ms objects=%u | dropped %.1f ms this window, %.1f ms total\n",
+ 			s_benchLogicTicks, s_benchLogicTicks ? (double)(s_benchLogicMs / s_benchLogicTicks) : 0.0,
+-			(double)s_benchLogicWorstMs, (double)s_benchDroppedMs, (double)s_benchDroppedTotalMs);
++			(double)s_benchLogicWorstMs, TheGameLogic ? TheGameLogic->getObjectCount() : 0,
++			(double)s_benchDroppedMs, (double)s_benchDroppedTotalMs);
+ 		fflush(stderr);
+ 		s_benchLogicTicks = 0;
+ 		s_benchLogicMs = 0.0f;
+@@ -3668,7 +3699,8 @@ void GameEngine::update( void )
+ 				/* A match that frames fine and is only a little behind held a frame over 16.7 ms for a tick the
+ 					 next pass could run as well: 43% of the passes on Twilight Flame's minute 20.  A network
+ 					 game runs ahead by what it can, or the room falls to this machine's rate. */
+-				if (!networkPaced && !GameEngine_catchupTickFitsPicture( engineElapsedMS( thePassStart, tCatchupNow ), lastTickMS ))
++				if (!networkPaced && !GameEngine_catchupTickFitsPicture( engineElapsedMS( thePassStart, tCatchupNow ), lastTickMS,
++						TheDisplay ? 1000.0f / (Real)TheDisplay->getRefreshRateHz() : 16.7f ))
+ 					break;
+ 				if (networkPaced)
+ 				{
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+index b33e2ca..7edc539 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+@@ -586,6 +586,15 @@ static const INI::RealRange PARTITION_CELL_SIZE_RANGE = { 20.0f, 400.0f };
+ };
+ 
+ 
++// The quality governor's particle ceiling (dx11runtime.h): the device side
++// calls this without including GlobalData.h, whose min/max macros would
++// break its std::min uses.  0 lifts the ceiling.
++void Sdl_Set_Governor_Particle_Cap(int cap)
++{
++	if (TheWritableGlobalData != NULL)
++		TheWritableGlobalData->setGovernorParticleCap(cap);
++}
++
+ //-------------------------------------------------------------------------------------------------
+ //-------------------------------------------------------------------------------------------------
+ GlobalData::GlobalData()
+@@ -1033,6 +1042,7 @@ GlobalData::GlobalData()
+ 	m_particleGroundBounce = FALSE;
+ 	m_smokeThickness = 0.0f;
+ 	m_particleCapOverride = 0;
++	m_governorParticleCap = 0;
+ 	m_gpuParticleCapacity = 1 << 20;
+ 	m_gpuParticleCapacityOverride = -1;
+ 	m_gpuParticleCheck = FALSE;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
+index eff8a85..352a7de 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
+@@ -2028,12 +2028,13 @@ void ControlBarHudPieceTransform( Int panel, Real dispW, Real dispH, Real *sx, R
+ 	// The piece scale IS the HUD page scale (ControlBarHudScaleFor without its
+ 	// percent dressing): at interface size 100% it is exactly dispH /
+ 	// CONTROL_BAR_DESIGN_H as this line always computed, and above 100% it
+-	// carries the owner's interface size under that function's own caps (the
+-	// display's horizontal stretch and his bar-height cap, GX_BAR_CAP). Every
+-	// bar-geometry consumer funnels through here -- placeInPanel, layoutPanels,
+-	// ControlBarPanelDesignToScreen, ControlBarLayoutUniform -- so this is the
+-	// one place the owner's size reaches the bar; the scale functions alone
+-	// never moved a window (device verdict on 1.30.10, wave-8 record SS450).
++	// carries the owner's interface size under the bar's own two physical
++	// limits (his bar-height cap, GX_BAR_CAP, and the pieces meeting --
++	// ControlBarBarScaleY). Every bar-geometry consumer funnels through
++	// here -- placeInPanel, layoutPanels, ControlBarPanelDesignToScreen,
++	// ControlBarLayoutUniform -- so this is the one place the owner's size
++	// reaches the bar; the scale functions alone never moved a window
++	// (device verdict on 1.30.10, wave-8 record SS450).
+ 	*sy = ControlBarHudScaleFor( (Int)dispW, (Int)dispH ) * 100.0f / CONTROL_BAR_HUD_PERCENT;
+ 	*sx = *sy * HUD_ART_ASPECT * CONTROL_BAR_DESIGN_H / CONTROL_BAR_DESIGN_W;
+ 	// the anchor lands on that fraction of the HudWidth area, the whole screen at Full
+@@ -2052,6 +2053,54 @@ Int ControlBarHudPieceForDesignX( Real designCenterX )
+ //-------------------------------------------------------------------------------------------------
+ /** One scale for both axes, the smaller of the two, so nothing anywhere in the HUD is distorted.
+ 	* Everything that used to work this out for itself now asks here. */
++//-------------------------------------------------------------------------------------------------
++/** The control bar's own vertical scale: the screen's height over the 600 the bar was
++	* authored at, grown by the owner's interface size as ONE uniform factor for the whole
++	* bar -- all three pieces, the general's star tab among them, and the power bar that
++	* rests on it (GXUiScale reads the same growth back through ControlBarBarGrowthFor).
++	*
++	* Two limits, both physical, neither tied to the display's horizontal stretch:
++	* the bar-height cap (GXUiScale::barCap -- the bar stands DESIGN_H-DESIGN_TOP design
++	* pixels tall, so the scale that puts it at the capped share of the height is that
++	* share times the height over the bar's design height), and the pieces meeting: the
++	* seams sit at design x 182 and 616, the centre piece is anchored at the area's
++	* middle, so the gap between two pieces is areaW/2 - 400*sx and closes at
++	* sx = areaW/800.  Past that the pieces would overlap, so growth stops there with
++	* the bar reassembled whole, as it stands at 4:3.  A cap at or below the unscaled
++	* size is ignored -- the setting may only limit growth, never shrink the bar. */
++//-------------------------------------------------------------------------------------------------
++static Real ControlBarBarScaleY( Int displayWidth, Int displayHeight )
++{
++	const Real baseSy = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
++	const Real user = GXUiScale::userScale();
++	if( user <= 1.0f || displayWidth <= 0 || displayHeight <= 0 )
++		return baseSy;
++
++	Real sy = baseSy * user;
++	const Real capSy = GXUiScale::barCap() * (Real)displayHeight
++		/ ( CONTROL_BAR_DESIGN_H - CONTROL_BAR_DESIGN_TOP );
++	if( capSy > baseSy && sy > capSy )
++		sy = capSy;
++	const IRegion2D area = controlBarArea( (Real)displayWidth, (Real)displayHeight );
++	const Real meetSy = ( (Real)area.width() / CONTROL_BAR_DESIGN_W )
++		/ ( HUD_ART_ASPECT * CONTROL_BAR_DESIGN_H / CONTROL_BAR_DESIGN_W );
++	if( meetSy <= baseSy )
++		return baseSy;
++	if( sy > meetSy )
++		sy = meetSy;
++	return sy;
++}
++
++//-------------------------------------------------------------------------------------------------
++Real ControlBarBarGrowthFor( Int displayWidth, Int displayHeight )
++{
++	if( displayWidth <= 0 || displayHeight <= 0 )
++		return 1.0f;
++	const Real baseSy = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
++	const Real growth = ControlBarBarScaleY( displayWidth, displayHeight ) / baseSy;
++	return growth < 1.0f ? 1.0f : growth;
++}
++
+ //-------------------------------------------------------------------------------------------------
+ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
+ {
+@@ -2063,24 +2112,11 @@ Real ControlBarUniformScaleFor( Int displayWidth, Int displayHeight )
+ 	const Real s = loadScaleX < loadScaleY ? loadScaleX : loadScaleY;
+ 	const Real base = s < 1.0f ? 1.0f : s;
+ 
+-	// The owner's interface size (GXUiScale.h): grow the one HUD scale with
+-	// it, never past the display's own horizontal stretch, and never past
+-	// his bar-height cap (GXUiScale::barCap): the bar stands (DESIGN_H - DESIGN_TOP)
+-	// design pixels tall, so the scale that puts it at the capped fraction
+-	// of the display height is that fraction times the display height over
+-	// the bar's design height. A cap at or below the unscaled size is
+-	// ignored -- the setting may only limit growth, never shrink the bar.
+-	const Real user = GXUiScale::userScale();
+-	if( user <= 1.0f )
+-		return base;
+-	Real grown = base * user;
+-	if( grown > loadScaleX )
+-		grown = loadScaleX;
+-	const Real capScale = GXUiScale::barCap() * (Real)displayHeight
+-		/ ( CONTROL_BAR_DESIGN_H - CONTROL_BAR_DESIGN_TOP );
+-	if( capScale > base && grown > capScale )
+-		grown = capScale;
+-	return grown;
++	// The one HUD scale grows with the bar (ControlBarBarScaleY): the same
++	// uniform factor, so everything drawn beside the bar -- health bars, the
++	// text lists, the power bar -- keeps the bar's proportions at every
++	// interface size instead of each part stopping at its own cap.
++	return base * ControlBarBarGrowthFor( displayWidth, displayHeight );
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+@@ -2095,26 +2131,14 @@ Real ControlBarUniformScale( void )
+ //-------------------------------------------------------------------------------------------------
+ Real ControlBarHudScaleFor( Int displayWidth, Int displayHeight )
+ {
+-	const Real base = (Real)displayHeight / CONTROL_BAR_DESIGN_H * CONTROL_BAR_HUD_PERCENT / 100.0f;
+-
+-	// The owner's interface size (GXUiScale.h), capped like the bar's
+-	// scale -- the horizontal cap, and the same bar-height cap (GX_BAR_CAP),
+-	// so the HUD pieces the bar places grow exactly as far as the bar does.
+-	const Real user = GXUiScale::userScale();
+-	if( user <= 1.0f || displayWidth <= 0 )
+-		return base;
+-	Real effUser = user;
+-	const Real loadScaleX = (Real)displayWidth / CONTROL_BAR_DESIGN_W;
+-	const Real loadScaleY = (Real)displayHeight / CONTROL_BAR_DESIGN_H;
+-	const Real uniform = loadScaleX < loadScaleY ? loadScaleX : loadScaleY;
+-	const Real baseFloor = uniform < 1.0f ? 1.0f : uniform;
+-	const Real capScale = GXUiScale::barCap() * (Real)displayHeight
+-		/ ( CONTROL_BAR_DESIGN_H - CONTROL_BAR_DESIGN_TOP );
+-	if( capScale > baseFloor && effUser > capScale / baseFloor )
+-		effUser = capScale / baseFloor;
+-	const Real cap = loadScaleX * CONTROL_BAR_HUD_PERCENT / 100.0f;
+-	const Real grown = base * effUser;
+-	return grown < cap ? grown : cap;
++	// The bar's scale (ControlBarBarScaleY) in its percent dressing: at
++	// interface size 100% exactly the height over 600 cut to
++	// CONTROL_BAR_HUD_PERCENT, and above 100% grown by the bar's one uniform
++	// factor, so the pieces the bar places -- and the lettering sized from
++	// this scale -- grow exactly as far as the bar does, no part stopping
++	// at a cap of its own.
++	return ControlBarBarScaleY( displayWidth, displayHeight )
++		* CONTROL_BAR_HUD_PERCENT / 100.0f;
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
+index 4764fb0..658a676 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
+@@ -22,6 +22,7 @@
+ #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+ 
+ #include "GameClient/GXUiScale.h"
++#include "GameClient/ControlBar.h"
+ #include "GameClient/Display.h"
+ #include "Common/FileSystem.h"
+ #include "Common/file.h"
+@@ -89,7 +90,7 @@ namespace
+ 	const Rule kRules[] =
+ 	{
+ 		// In game.
+-		{ "ControlBar.wnd",                 1.0f, 0.52f, FALSE, { nullptr } },  // maxFracY is documentation only: the launcher's GX_BAR_CAP overrides it live in analyzeLayout (committee 2026-11-22, seat 7).
++		{ "ControlBar.wnd",                 1.0f, 0.52f, TRUE, { nullptr } },  // the bar's fit is its own uniform growth (ControlBarBarGrowthFor, analyzeLayout); maxFracY is documentation only, the launcher's GX_BAR_CAP is live inside that growth.
+ 		// This port's control group row (Window\\GroupPanel.wnd) rides on the control bar.
+ 		{ "GroupPanel.wnd",                 1.0f, 1.0f, FALSE, { nullptr }, "ControlBar.wnd" },
+ 		{ "ControlBarPopupDescription.wnd", 1.0f, 1.0f, TRUE, { nullptr } },
+@@ -464,10 +465,28 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 				if( !rule->wrapSlotPrefix )
+ 					fit[ 1 ] = fmaxf( 1.0f, fminf( fit[ 1 ], restBottom / extent ) );
+ 			}
++			// The control bar grows as one piece or not at all: its transform is the
++			// bar's own uniform growth (ControlBarBarGrowthFor -- the interface size
++			// under the bar-height cap and the pieces-meeting limit), the same factor
++			// layoutPanels places its windows with.  Fitted per axis from its content
++			// box instead, the bar's full-width box pinned the horizontal factor at 1
++			// while the vertical one grew, so buttons stretched tall and never wide
++			// and the power bar rested on a top edge the placed bar did not have.
++			// The bar's rects are self-placed (never mapped here); this transform is
++			// what the layouts resting on the bar and the bar's own lettering read.
++			const Bool isControlBar = strcmp( baseName( layoutFile ), "ControlBar.wnd" ) == 0;
++			if( isControlBar )
++				fit[ 0 ] = fit[ 1 ] = ControlBarBarGrowthFor( TheDisplay->getWidth(), TheDisplay->getHeight() );
+ 			if( rule->uniform )
+ 				fit[ 0 ] = fit[ 1 ] = fminf( fit[ 0 ], fit[ 1 ] );
+ 			for( Int a = 0; a < 2; ++a )
+ 				axisTransform( box[ a ][ 0 ], box[ a ][ 1 ], 1.0f, fit[ a ], marginAxis[ a ], strict, &axisK[ a ], &axisAdd[ a ] );
++			if( isControlBar )
++				// The bar's three pieces anchor left, centre and right, so no single
++				// affine X is the placed bar; the transform's X is the centred growth
++				// the resting layouts and the army-column squeeze read, and the
++				// squeeze clamps it back inside the screen (setControlBarLeftEdge).
++				axisAdd[ 0 ] = ( 1.0f - fit[ 0 ] ) * 0.5f;
+ 			if( restBottom >= 0.0f )
+ 			{
+ 				// No clamp at the top: clamping there undid the whole shift for the power bar (its frame
+@@ -815,6 +834,11 @@ void setControlBarLeftEdge( Real leftEdge )
+ 	t.active = TRUE;
+ 	t.kx = ( 1.0f - leftEdge ) * ( base.active ? base.kx : 1.0f );
+ 	t.addX = leftEdge + ( 1.0f - leftEdge ) * ( base.active ? base.addX : 0.0f );
++	// A grown bar's centred X reaches past both edges in transform space; the
++	// squeeze exists to fit the bar beside the column, so its right edge stops
++	// at the screen's.
++	if( t.addX + t.kx > 1.0f )
++		t.kx = 1.0f - t.addX;
+ 	if( !base.active )
+ 	{
+ 		t.ky = 1.0f;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
+index e687648..4379441 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
+@@ -59,6 +59,7 @@
+ #include "Common/NameKeyGenerator.h"
+ #include "Common/FunctionLexicon.h"
+ #include "GameClient/Display.h"
++#include "GameClient/ControlBar.h"
+ #include "GameClient/GXUiScale.h"
+ #include "GameClient/WindowLayout.h"
+ #include "GameClient/Gadget.h"
+@@ -824,9 +825,12 @@ static Bool parseFont( char *token, WinInstanceData *instData,
+ 	// The interface scale (GXUiScale.h): a ruled layout's lettering grows with
+ 	// its windows, by the layout transform's own font factor; unruled layouts
+ 	// pass through unchanged. The bar's own layouts are placed by the bar's
+-	// panel system, whose growth is the same userScale.
++	// panel system, whose growth is the bar's one uniform factor -- the raw
++	// interface size would letter a button at 300% inside a bar that grew
++	// 125%, so the lettering takes the growth the windows took.
+ 	if( theLayoutIsBarOwned )
+-		fontSize = REAL_TO_INT_FLOOR( fontSize * GXUiScale::userScale() );
++		fontSize = REAL_TO_INT_FLOOR( fontSize * ( TheDisplay
++			? ControlBarBarGrowthFor( TheDisplay->getWidth(), TheDisplay->getHeight() ) : 1.0f ) );
+ 	else
+ 		fontSize = GXUiScale::scaleFontSize( fontSize );
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
+index 6657c6f..aa05762 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
+@@ -69,6 +69,7 @@ public:
+ 	virtual void setWidth( UnsignedInt width );
+ 	virtual void setHeight( UnsignedInt height );
+ 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );
++	virtual Int getRefreshRateHz( void );
+  	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate);
+ 	virtual void doSmartAssetPurgeAndPreload(const char* usageFileName);
+ #if defined(_DEBUG) || defined(_INTERNAL)
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index 6b0b0ad..58b2c25 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -47,6 +47,13 @@
+ #include "PosixDevice9.h"
+ #include "SdlCreationLog.h"
+ #include "SdlGpuFrame.h"
++#include "SdlPostTier.h"
++#include "SdlQualityGovernor.h"
++#include "dx11runtime.h"
++
++// GameEngine.cpp: the logic tick's recent mean cost, so a governor window
++// can say whether the frame is render-bound or logic-bound.
++extern float TheBenchLogicTickMeanMS;
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -191,6 +198,76 @@ void bench_emit()
+ 	b.SinceEmit = 0;
+ }
+ 
++// The quality governor (SdlQualityGovernor.h): every 300 presented frames,
++// the window's work p95 is set against the panel's refresh budget and the
++// step moves if the frame will not fit -- post tier first, then the render
++// scale the next display mode composes at.  ZH_GOVERNOR=off stands it down.
++struct GovernorState
++{
++	SdlQualityGovernor::State decision;
++	int applied_step;
++	unsigned int since_eval;
++	bool off;
++	GovernorState() : decision(SdlQualityGovernor::Initial_State()), applied_step(0), since_eval(0), off(false)
++	{
++		const char *env = getenv("ZH_GOVERNOR");
++		off = env != NULL && strcmp(env, "off") == 0;
++	}
++};
++
++void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
++{
++	if (gpu == NULL)
++		return;
++	switch (step) {
++	case SdlQualityGovernor::STEP_FULL:
++		gpu->Set_Post_Tier_Override(-1);
++		Sdl_Set_Governor_Render_Scale(-1.0f);
++		Sdl_Set_Governor_Particle_Cap(0);
++		break;
++	case SdlQualityGovernor::STEP_POST_REDUCED:
++		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_REDUCED);
++		Sdl_Set_Governor_Render_Scale(-1.0f);
++		Sdl_Set_Governor_Particle_Cap(0);
++		break;
++	case SdlQualityGovernor::STEP_POST_OFF:
++		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
++		Sdl_Set_Governor_Render_Scale(-1.0f);
++		Sdl_Set_Governor_Particle_Cap(1500);
++		break;
++	default:
++		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
++		Sdl_Set_Governor_Render_Scale(0.75f);
++		Sdl_Set_Governor_Particle_Cap(800);
++		break;
++	}
++	fprintf(stderr, "[governor] step %d (work p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
++		step, work_p95, budget, (double)TheBenchLogicTickMeanMS);
++	fflush(stderr);
++}
++
++void governor_tick(SdlGpuFrame *gpu)
++{
++	static GovernorState governor;
++	if (governor.off || gpu == NULL)
++		return;
++	if (++governor.since_eval < 300)
++		return;
++	governor.since_eval = 0;
++	BenchState &b = bench_state();
++	const unsigned int count = b.Total < 300 ? (unsigned int)b.Total : 300;
++	if (count < 60)
++		return;
++	double wMean, w50, w95, w99;
++	bench_stats(b.Work, b.Head, count, wMean, w50, w95, w99);
++	const double budget = 1000.0 / (double)gpu->Refresh_Hz();
++	const int step = SdlQualityGovernor::Evaluate(governor.decision, w95, budget);
++	if (step != governor.applied_step) {
++		governor.applied_step = step;
++		governor_apply(gpu, step, w95, budget);
++	}
++}
++
+ }  // namespace
+ 
+ bool PosixDevice9::Timing_Is_Asked()
+@@ -265,6 +342,7 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 		b.Head = (b.Head + 1) % BenchState::CAP;
+ 		++b.SinceEmit;
+ 		++b.Total;
++		governor_tick(Gpu);
+ 		if (b.SinceEmit >= 900) {
+ 			bench_emit();
+ 		}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp
+index a7202e5..63f7c55 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp
+@@ -64,6 +64,22 @@ static const PosixMode MODES[] =
+ static const unsigned int MODE_COUNT = sizeof(MODES) / sizeof(MODES[0]);
+ static const unsigned int REFRESH_RATE = 60;
+ 
++// The panel SDL actually drives: its size and refresh, asked of SDL rather
++// than assumed.  A hardcoded 60 here made every refresh-derived budget in
++// the engine -- the catch-up picture, smooth motion's blend gate -- wear a
++// 60Hz panel's numbers on a 120Hz phone.  False when SDL has no display to
++// ask (headless), and the fixed answers below stand.
++static bool sdl_desktop_mode(unsigned int *width, unsigned int *height, unsigned int *refresh)
++{
++	const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
++	if (mode == NULL || mode->w <= 0 || mode->h <= 0)
++		return false;
++	*width = (unsigned int)mode->w;
++	*height = (unsigned int)mode->h;
++	*refresh = mode->refresh_rate > 0.0f ? (unsigned int)(mode->refresh_rate + 0.5f) : REFRESH_RATE;
++	return true;
++}
++
+ static bool mode_format(D3DFORMAT format)
+ {
+ 	// The two formats DX8Wrapper enumerates: 32-bit, and the 16-bit it retries with.
+@@ -83,7 +99,9 @@ RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT fo
+ 	}
+ 	display_mode->Width = MODES[mode].Width;
+ 	display_mode->Height = MODES[mode].Height;
+-	display_mode->RefreshRate = REFRESH_RATE;
++	unsigned int desktop_w = 0, desktop_h = 0, desktop_refresh = REFRESH_RATE;
++	sdl_desktop_mode(&desktop_w, &desktop_h, &desktop_refresh);
++	display_mode->RefreshRate = desktop_refresh;
+ 	display_mode->Format = format;
+ 	return D3D_OK;
+ }
+@@ -97,6 +115,7 @@ RenderResult PosixDirect3D9::GetAdapterDisplayMode(unsigned int adapter, D3DDISP
+ 	mode->Width = 1920;
+ 	mode->Height = 1080;
+ 	mode->RefreshRate = REFRESH_RATE;
++	sdl_desktop_mode(&mode->Width, &mode->Height, &mode->RefreshRate);
+ 	mode->Format = D3DFMT_X8R8G8B8;
+ 	return D3D_OK;
+ }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index fe35b73..ccc9141 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -2073,10 +2073,19 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
+ {
+ 	if (Window == NULL)
+ 		return true;
++	// The panel's refresh, for the picture budget and the quality governor:
++	// a 120Hz phone budgets 8.3ms a picture, not the 16.7 a 60Hz one does.
++	if (const SDL_DisplayMode *display_mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(Window)))
++	{
++		if (display_mode->refresh_rate > 0.0f)
++			DisplayRefreshHz = (int)(display_mode->refresh_rate + 0.5f);
++	}
+ 	const bool immediate_supported = !vsync
+ 		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
+-	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported);
+-	const bool selected_vsync = mode == SDL_GPU_PRESENTMODE_VSYNC;
++	const bool mailbox_supported = vsync
++		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_MAILBOX);
++	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported, mailbox_supported);
++	const bool selected_vsync = mode != SDL_GPU_PRESENTMODE_IMMEDIATE;
+ 	if (PresentationKnown && VSync == selected_vsync)
+ 		return true;
+ 	PresentationKnown = false;
+@@ -2085,10 +2094,15 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
+ 		return SDL_SetGPUSwapchainParameters(GpuDevice, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, candidate);
+ 	}, applied))
+ 		return false;
+-	VSync = applied == SDL_GPU_PRESENTMODE_VSYNC;
++	VSync = applied != SDL_GPU_PRESENTMODE_IMMEDIATE;
+ 	PresentationKnown = true;
+ 	if (applied != mode)
+-		fprintf(stderr, "SdlGpuFrame: immediate presentation unavailable; restored VSync\n");
++		fprintf(stderr, "SdlGpuFrame: requested presentation unavailable; restored VSync\n");
++	else
++		fprintf(stderr, "SdlGpuFrame: presentation %s at %d Hz\n",
++			applied == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox"
++			: applied == SDL_GPU_PRESENTMODE_IMMEDIATE ? "immediate" : "vsync",
++			DisplayRefreshHz);
+ 	return true;
+ }
+ 
+@@ -2143,8 +2157,20 @@ SdlGpuFrame::~SdlGpuFrame()
+ // carries it and the stored BackWidth/BackHeight match the composition the
+ // game lays out -- viewports, the present log line and every consumer stay
+ // consistent with the textures actually created.
++// The quality governor's render scale (SdlQualityGovernor): -1 for none.
++// While set it stands in for the launcher's choice, and the next display
++// mode W3DDisplay sets composes at it -- the scale is never changed under
++// a live composition, only at the mode sets that already relayout the game.
++static float s_governor_render_scale = -1.0f;
++void Sdl_Set_Governor_Render_Scale(float scale)
++{
++	s_governor_render_scale = (scale >= 0.5f && scale <= 1.0f) ? scale : -1.0f;
++}
++
+ float Sdl_Render_Scale()
+ {
++	if (s_governor_render_scale >= 0.0f)
++		return s_governor_render_scale;
+ 	static float scale = -1.0f;
+ 	if (scale < 0.0f) {
+ 		scale = 1.0f;
+@@ -4711,6 +4737,18 @@ bool SdlGpuFrame::Create_Warp_Pipelines()
+ 	return true;
+ }
+ 
++void SdlGpuFrame::Set_Post_Tier_Override(int tier)
++{
++	if (tier == PostTierOverride)
++		return;
++	PostTierOverride = tier;
++	// Re-decide the chain the game last configured, under the new tier.
++	// Configure_Post rebuilds what the decision changes and lets go of
++	// what it disarms, through the batch, so this is safe between frames.
++	Configure_Post(PostChainLength > 0 ? PostChainEffects : NULL, PostChainLength,
++		PostChainTextStored.c_str());
++}
++
+ void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const char * chain_text)
+ {
+ 	const char * driver = (GpuDevice != NULL) ? SDL_GetGPUDeviceDriver(GpuDevice) : NULL;
+@@ -4750,6 +4788,12 @@ void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const
+ 			env_tier = SdlPostTier::TIER_FULL;
+ 		}
+ 	}
++	// The quality governor's forced tier (Set_Post_Tier_Override) stands in
++	// for the environment's while it is set: the chain is re-decided, never
++	// re-authored, so a step down subtracts exactly what the tier subtracts.
++	if (PostTierOverride >= 0)
++		env_tier = PostTierOverride;
++	PostChainTextStored = chain_text != NULL ? chain_text : "";
+ 	// The chain's facts, and the chain itself, kept for Run_Post_Chain's plan
+ 	// (v1.30 step 3): through step 2 only two of the facts were read here, and
+ 	// a chain of passes alone armed nothing.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index c12a726..6ffcecc 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -244,6 +244,8 @@ public:
+ 	bool Configure_Presentation(bool vsync);
+ 	bool Presentation_Ready() const { return Window == NULL || PresentationKnown; }
+ 	bool Using_VSync() const { return Window != NULL && VSync; }
++	/// The panel's refresh in Hz as Configure_Presentation last read it (60 until read).
++	int Refresh_Hz() const { return DisplayRefreshHz; }
+ 
+ 	/// PERF1's timing aid (PosixDevice9's ZH_GPU_TIMING): with Serialize_Submits, every submit waits for
+ 	/// its fence, so the waits add up to the GPU's time for the work (CPU and GPU no longer overlap, so a
+@@ -357,6 +359,10 @@ public:
+ 	/// too, so a chain that cannot run is never armed.  Prints the one [post]
+ 	/// line on its first call.
+ 	void Configure_Post(const int * chain, unsigned chain_length, const char * chain_text);
++	/// The quality governor's post-tier override (-1: none, else a SdlPostTier::Tier):
++	/// re-decides the stored chain under it.  The environment's ZH_POST_TIER still
++	/// wins when the override is none.
++	void Set_Post_Tier_Override(int tier);
+ 	/// The registered finish: record the chain's steps (SdlPostChainPlan) into
+ 	/// the batch currently being recorded, between the world draws and the
+ 	/// interface draws.  False, recording nothing, when the chain is not armed,
+@@ -556,14 +562,17 @@ private:
+ 
+ 	SDL_GPUDevice * GpuDevice;
+ 	SDL_Window * Window;				///< C2's, claimed; null for an offscreen frame
+-	bool VSync;					///< last confirmed swapchain mode; SDL claims a window with VSYNC
++	bool VSync;					///< last confirmed swapchain mode is a synced one (VSYNC or MAILBOX); SDL claims a window with VSYNC
+ 	bool PresentationKnown;		///< a failed backend change must be retried, never treated as a cache hit
++	int DisplayRefreshHz = 60;	///< the panel's refresh, read by Configure_Presentation
+ 	SDL_GPUTexture * BackBuffer;
+ 	SDL_GPUTexture * DepthStencil;
+ 	SDL_GPUTexture * FrontCopy;			///< the last presented picture
+ 	SDL_GPUTexture * SceneBuffer;		///< the post chain's scene target, when armed (v1.30 step 1)
+ 	unsigned int SceneFormat;			///< its SDL_GPUTextureFormat: float on the full tier, else the back buffer's
+ 	int PostTierState;					///< SdlPostTier::Tier, as Configure_Post decided it
++	int PostTierOverride = -1;			///< the governor's forced tier, -1 for none
++	std::string PostChainTextStored;	///< the chain text Configure_Post was last given, for re-deciding
+ 	bool PostFloatScene;
+ 	bool PostArmed;
+ 	bool PostResolved;					///< this frame's composite (or bring-down) is recorded
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPresentMode.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPresentMode.h
+index e8c8d2c..24c5f8a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPresentMode.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPresentMode.h
+@@ -4,11 +4,17 @@
+ 
+ #include <SDL3/SDL_gpu.h>
+ 
+-// VSYNC is guaranteed by SDL. An unavailable immediate mode keeps that safe
+-// fallback; mailbox would change the meaning of the player's VSync setting.
+-inline SDL_GPUPresentMode Sdl_Choose_Present_Mode(bool vsync, bool immediate_supported)
++// VSYNC is guaranteed by SDL. With VSync on, MAILBOX is the presentation the
++// player asked for without FIFO's quantization: the newest finished frame is
++// shown at the next refresh, so a frame that misses one refresh costs one
++// refresh, not a halving of the rate (120 -> 60 -> 30 on a 120Hz panel).
++// It tears no more than VSYNC does. An unavailable mailbox or immediate
++// mode keeps the safe VSYNC fallback.
++inline SDL_GPUPresentMode Sdl_Choose_Present_Mode(bool vsync, bool immediate_supported, bool mailbox_supported)
+ {
+-	return !vsync && immediate_supported ? SDL_GPU_PRESENTMODE_IMMEDIATE : SDL_GPU_PRESENTMODE_VSYNC;
++	if (!vsync)
++		return immediate_supported ? SDL_GPU_PRESENTMODE_IMMEDIATE : SDL_GPU_PRESENTMODE_VSYNC;
++	return mailbox_supported ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
+ }
+ 
+ // A backend may partly change its swapchain before reporting failure. Explicitly
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+new file mode 100644
+index 0000000..c9f09b4
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++#pragma once
++
++// The dynamic quality governor (1.31.1): frame work is measured against the
++// panel's own refresh budget, and when the work will not fit, quality steps
++// down in the order that buys the most frame time for the least picture:
++// the post chain's tier first (full -> reduced -> off, the machinery
++// SdlPostTier already decides with), then the render scale the next display
++// mode is set with.  Steps come back up only after sustained headroom, so a
++// crowded minute degrades gracefully instead of quantizing 120 -> 60 -> 30
++// and a quiet minute restores the full picture on its own.
++//
++// Pure decision logic over plain facts, like SdlPostTier: the device
++// supplies the measurements, this says what step runs.  A window is one
++// evaluation (the caller evaluates every few hundred frames); the dwell
++// keeps steps from flapping inside a single fight.
++namespace SdlQualityGovernor
++{
++	enum Step
++	{
++		STEP_FULL = 0,			///< post tier as decided, render scale as chosen
++		STEP_POST_REDUCED = 1,	///< post tier forced reduced
++		STEP_POST_OFF = 2,		///< post chain off
++		STEP_RENDER_75 = 3,		///< post off, next display mode renders at 75%
++		STEP_COUNT = 4
++	};
++
++	struct State
++	{
++		int step;
++		int windows_since_change;	///< evaluations since the step last moved
++		int headroom_windows;		///< consecutive evaluations with room to spare
++	};
++
++	inline State Initial_State()
++	{
++		State state;
++		state.step = STEP_FULL;
++		state.windows_since_change = 0;
++		state.headroom_windows = 0;
++		return state;
++	}
++
++	// work_p95_ms: the frame's own work (present wait excluded) at p95 over
++	// the window.  budget_ms: one refresh interval of the panel in use.
++	// Returns the step to run now (state.step, possibly moved).
++	inline int Evaluate(State &state, double work_p95_ms, double budget_ms)
++	{
++		if (budget_ms <= 0.0)
++			return state.step;
++		++state.windows_since_change;
++
++		const double over = work_p95_ms / budget_ms;
++		if (over > 1.15)
++		{
++			state.headroom_windows = 0;
++			// One step per two windows: a step's effect must be measured
++			// before the next is spent.
++			if (state.windows_since_change >= 2 && state.step < STEP_COUNT - 1)
++			{
++				++state.step;
++				state.windows_since_change = 0;
++			}
++			return state.step;
++		}
++		if (over < 0.55)
++		{
++			++state.headroom_windows;
++			// Quality returns slowly: three quiet windows and a dwell,
++			// so the step up is earned by a scene that stays light.
++			if (state.headroom_windows >= 3 && state.windows_since_change >= 3 && state.step > STEP_FULL)
++			{
++				--state.step;
++				state.windows_since_change = 0;
++				state.headroom_windows = 0;
++			}
++			return state.step;
++		}
++		state.headroom_windows = 0;
++		return state.step;
++	}
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index d59c0c6..bc4c4c7 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2336,6 +2336,16 @@ static UnsignedInt s_pacingFrame = 0;
+ /* Smooth motion's default: a blend only on a display that refreshes faster than the logic ticks.  A display
+ 	 at the logic's rate or slower shows a new tick every refresh already, and the blend would only draw each
+ 	 one a tick late.  The adapter's mode is asked once. */
++Int W3DDisplay::getRefreshRateHz( void )
++{
++	if( DX8Wrapper::_Get_D3D() == NULL )
++		return 60;
++	D3DDISPLAYMODE mode;
++	memset(&mode, 0, sizeof(mode));
++	DX8Wrapper::_Get_D3D()->GetAdapterDisplayMode(WW3D::Get_Render_Device(), &mode);
++	return mode.RefreshRate > 0 ? (Int)mode.RefreshRate : 60;
++}
++
+ static Bool displayOutpacesLogic()
+ {
+ 	static Int refresh = -1;
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 663d6bb..89ae19f 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -389,6 +389,8 @@ void Direct3D11_Set_VSync(bool enabled);
+ // shrinks with the raster (1.30.15); before that only the frame targets
+ // shrank and the full-size composition was clipped inside them.
+ float Sdl_Render_Scale();
++void Sdl_Set_Governor_Render_Scale(float scale);
++void Sdl_Set_Governor_Particle_Cap(int cap);
+ 
+ // -dx11post: the effects run over the finished frame, named in the order they run, as in "fxaa" or
+ // "fxaa,sharpen".  "off" or an empty chain draws straight into the swap chain the way the backend
+diff --git a/GeneralsMD/Code/Tests/test_gameengine.cpp b/GeneralsMD/Code/Tests/test_gameengine.cpp
+index e0cf6b9..3f94db2 100644
+--- a/GeneralsMD/Code/Tests/test_gameengine.cpp
++++ b/GeneralsMD/Code/Tests/test_gameengine.cpp
+@@ -2078,6 +2078,13 @@ TEST(logic_tick_is_wall_clock_paced_not_render_paced)
+ 	CHECK( !GameEngine_catchupTickFitsPicture( 10.0f, 7.0f ) );
+ 	CHECK( GameEngine_catchupTickFitsPicture( 25.0f, 7.0f ) );
+ 
++	/* The picture is the panel's own interval: on a 120Hz phone (8.33ms) the
++	   tick that fit a 60Hz picture no longer fits, and the late-picture rule
++	   still pays. */
++	CHECK( !GameEngine_catchupTickFitsPicture( 8.0f, 4.0f, 8.33f ) );
++	CHECK( GameEngine_catchupTickFitsPicture( 4.0f, 2.0f, 8.33f ) );
++	CHECK( GameEngine_catchupTickFitsPicture( 25.0f, 7.0f, 8.33f ) );
++
+ 	/* A 300fps renderer (3.33ms/frame) at 30fps logic: 900 render frames span
+ 	   3 seconds, which must yield 90 logic frames, not 900. */
+ 	Real accum = 0.0f;
+diff --git a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+index 085e16c..5baee43 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "SdlGpuFrame.h"
+ #include "SdlPresentMode.h"
++#include "SdlQualityGovernor.h"
+ #include "SdlPipelineCache.h"
+ #include "SdlConstants.h"
+ #include "SdlResourceMirror.h"
+@@ -7112,10 +7113,28 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
+ int main()
+ {
+ 	ZH_CRUMB("init-begin");
+-	CHECK(Sdl_Choose_Present_Mode(true, false) == SDL_GPU_PRESENTMODE_VSYNC);
+-	CHECK(Sdl_Choose_Present_Mode(true, true) == SDL_GPU_PRESENTMODE_VSYNC);
+-	CHECK(Sdl_Choose_Present_Mode(false, false) == SDL_GPU_PRESENTMODE_VSYNC);
+-	CHECK(Sdl_Choose_Present_Mode(false, true) == SDL_GPU_PRESENTMODE_IMMEDIATE);
++	CHECK(Sdl_Choose_Present_Mode(true, false, false) == SDL_GPU_PRESENTMODE_VSYNC);
++	CHECK(Sdl_Choose_Present_Mode(true, true, false) == SDL_GPU_PRESENTMODE_VSYNC);
++	CHECK(Sdl_Choose_Present_Mode(true, false, true) == SDL_GPU_PRESENTMODE_MAILBOX);
++	CHECK(Sdl_Choose_Present_Mode(true, true, true) == SDL_GPU_PRESENTMODE_MAILBOX);
++	CHECK(Sdl_Choose_Present_Mode(false, false, true) == SDL_GPU_PRESENTMODE_VSYNC);
++	CHECK(Sdl_Choose_Present_Mode(false, true, true) == SDL_GPU_PRESENTMODE_IMMEDIATE);
++	// The quality governor: over-budget windows step down one at a time with
++	// a dwell between, quiet windows earn the step back only in threes.
++	{
++		SdlQualityGovernor::State governor = SdlQualityGovernor::Initial_State();
++		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++	}
+ 	// Model a backend that changes state before returning failure (Vulkan may
+ 	// fail while recreating its swapchain). A fallback must actively repair it.
+ 	std::vector<SDL_GPUPresentMode> attempts;
