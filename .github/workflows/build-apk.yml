@@ -135,6 +135,15 @@ jobs:
       # whose contents were verified byte-identical to the fossils
       # tarball on 2026-11-20. A corrupt or blocked transfer now fails
       # HERE, named as a download failure, instead of inside the build.
+      # v1.31 (run #90): the mbedtls release download failed integrity
+      # in all 3 rounds (curl 618) -- it was the only kind of archive
+      # here with a single URL besides ffmpeg. Every archive now has
+      # a byte-identical fallback (sha256-verified 2026-12-01):
+      # codeload.github.com at the FULL commit SHA for the GitHub zips
+      # (a short-SHA codeload zip carries a different top folder and
+      # is NOT a drop-in), and MacPorts distfile mirrors for ffmpeg
+      # and mbedtls. fetch() tries each URL per round, so one dead
+      # route no longer kills the run.
       - name: Pre-seed vendor archives (integrity-verified)
         run: |
           set -euo pipefail
@@ -163,29 +172,30 @@ jobs:
             for round in 1 2 3; do
               for url in "$@"; do
                 rm -f "$dest.part"
-                curl -fsSL "$url" -o "$dest.part" || true
+                rc=0
+                curl -fsSL "$url" -o "$dest.part" || rc=$?
                 if [ -s "$dest.part" ] && verify "$dest.part" "$dest"; then
                   mv "$dest.part" "$dest"
                   echo "[vendor-seed] OK: $(basename "$dest") (round $round, from $url, $(stat -c %s "$dest") bytes, sha256 $(sha256sum "$dest" | cut -d ' ' -f 1))"
                   return 0
                 fi
-                echo "[vendor-seed] round $round: $(basename "$dest") from $url failed integrity"
+                echo "[vendor-seed] round $round: $(basename "$dest") from $url failed (curl rc=$rc, integrity not passed)"
               done
             done
             echo "[vendor-seed] ERROR: no valid download of $(basename "$dest")" >&2
             return 1
           }
           fetch 'zlib-1.1.4.tar.gz' 'https://zlib.net/fossils/zlib-1.1.4.tar.gz' 'https://github.com/madler/zlib/archive/refs/tags/v1.1.4.tar.gz'
-          fetch 'lzhl.zip' 'https://github.com/TheSuperHackers/lzhl-1.0/archive/dfd96e2.zip'
-          fetch 'gamespy.zip' 'https://github.com/TheSuperHackers/GamespySDK/archive/b1b77d8.zip'
-          fetch 'SDL3-3.4.16.zip' 'https://github.com/libsdl-org/SDL/archive/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c.zip'
-          fetch 'miniaudio-0.11.25.zip' 'https://github.com/mackron/miniaudio/archive/9634bedb5b5a2ca38c1ee7108a9358a4e233f14d.zip'
-          fetch 'glslang-vulkan-sdk-1.4.357.0.zip' 'https://github.com/KhronosGroup/glslang/archive/168d452a4f460d24b588fed08477a81c44ee27a1.zip'
-          fetch 'SPIRV-Cross-1a616956.zip' 'https://github.com/KhronosGroup/SPIRV-Cross/archive/1a6169566c73d3da552748fc372fe2bbb856e46e.zip'
-          fetch 'SDL_shadercross-1ff05bec.zip' 'https://github.com/libsdl-org/SDL_shadercross/archive/1ff05bec573988a98ef9e0260b4da44f512b8367.zip'
-          fetch 'freetype-2.14.3.zip' 'https://github.com/freetype/freetype/archive/0a0221a1347e2f1e07c395263540026e9a0aa7c7.zip'
-          fetch 'ffmpeg-8.1.2.tar.xz' 'https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz'
-          fetch 'mbedtls-3.6.7.tar.bz2' 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2'
+          fetch 'lzhl.zip' 'https://github.com/TheSuperHackers/lzhl-1.0/archive/dfd96e2.zip' 'https://codeload.github.com/TheSuperHackers/lzhl-1.0/zip/dfd96e2ca64adaddb35dd4ebadd6add7d5586783'
+          fetch 'gamespy.zip' 'https://github.com/TheSuperHackers/GamespySDK/archive/b1b77d8.zip' 'https://codeload.github.com/TheSuperHackers/GamespySDK/zip/b1b77d8f1f30d289b4b4910d305a377f706a0bf7'
+          fetch 'SDL3-3.4.16.zip' 'https://github.com/libsdl-org/SDL/archive/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c.zip' 'https://codeload.github.com/libsdl-org/SDL/zip/fa2c02bb6e21974a89ea9824bc53c9932abe5f9c'
+          fetch 'miniaudio-0.11.25.zip' 'https://github.com/mackron/miniaudio/archive/9634bedb5b5a2ca38c1ee7108a9358a4e233f14d.zip' 'https://codeload.github.com/mackron/miniaudio/zip/9634bedb5b5a2ca38c1ee7108a9358a4e233f14d'
+          fetch 'glslang-vulkan-sdk-1.4.357.0.zip' 'https://github.com/KhronosGroup/glslang/archive/168d452a4f460d24b588fed08477a81c44ee27a1.zip' 'https://codeload.github.com/KhronosGroup/glslang/zip/168d452a4f460d24b588fed08477a81c44ee27a1'
+          fetch 'SPIRV-Cross-1a616956.zip' 'https://github.com/KhronosGroup/SPIRV-Cross/archive/1a6169566c73d3da552748fc372fe2bbb856e46e.zip' 'https://codeload.github.com/KhronosGroup/SPIRV-Cross/zip/1a6169566c73d3da552748fc372fe2bbb856e46e'
+          fetch 'SDL_shadercross-1ff05bec.zip' 'https://github.com/libsdl-org/SDL_shadercross/archive/1ff05bec573988a98ef9e0260b4da44f512b8367.zip' 'https://codeload.github.com/libsdl-org/SDL_shadercross/zip/1ff05bec573988a98ef9e0260b4da44f512b8367'
+          fetch 'freetype-2.14.3.zip' 'https://github.com/freetype/freetype/archive/0a0221a1347e2f1e07c395263540026e9a0aa7c7.zip' 'https://codeload.github.com/freetype/freetype/zip/0a0221a1347e2f1e07c395263540026e9a0aa7c7'
+          fetch 'ffmpeg-8.1.2.tar.xz' 'https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz' 'https://www.ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz' 'https://distfiles.macports.org/ffmpeg/ffmpeg-8.1.2.tar.xz'
+          fetch 'mbedtls-3.6.7.tar.bz2' 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2' 'https://mirror.csclub.uwaterloo.ca/MacPorts/mpdistfiles/mbedtls3/mbedtls-3.6.7.tar.bz2' 'https://distfiles.macports.org/mbedtls3/mbedtls-3.6.7.tar.bz2'
           ls -la "$WORK"
       # Fail-fast (2026-11-25, owner order after run #81): the patch chain
       # used to be applied for the first time inside the selfcheck step,
@@ -243,6 +253,23 @@ jobs:
           # upstream's own design).
           grep -q "bool SdlGpuFrame::Run_Post_Chain" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
           grep -q "bool Direct3D11_Holds_Terrain_Heights" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime_posix.cpp"
+          # c5 smoothness supplement (1.31.1, owner's 2026-12-02 device verdict
+          # on the fork's 1.31.0): the control bar grows as one uniform piece
+          # (ControlBarBarGrowthFor), presentation takes MAILBOX under VSync,
+          # the catch-up picture budget follows the panel's real refresh, and
+          # the quality governor steps post tier / particles / render scale
+          # down under crowding instead of quantizing 120 -> 60 -> 30.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c5-smooth-bar.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c5-smooth-bar.patch"
+          grep -q "Real ControlBarBarGrowthFor" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp"
+          grep -q "SDL_GPU_PRESENTMODE_MAILBOX" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPresentMode.h"
+          grep -q "SdlQualityGovernor::Evaluate" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
+          grep -q "Int W3DDisplay::getRefreshRateHz" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "sdl_desktop_mode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp"
+          grep -q "OptionsMenuClassic.wnd" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
+          grep -q "FontLibraryTextScale" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
+          grep -q "getSafeAreaFractions" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "placedScaleFrac" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
