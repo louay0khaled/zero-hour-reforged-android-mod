@@ -1,0 +1,264 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp
+index 46b7e35..967023a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp
+@@ -4,6 +4,7 @@
+ #include "PosixDevice9.h"
+ #include "SdlGpuFrame.h"
+ #include "SdlPostProcess.h"
++#include "SdlPostTier.h"
+ #include "SdlPostDistortion.h"
+ #include "SdlSceneCapture.h"
+ #include "SdlSceneContext.h"
+@@ -129,6 +130,27 @@ void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)
+     s.Settings.BloomSaturation = settings.BloomSaturation; s.Settings.Clarity = settings.Clarity;
+     s.Settings.AdditiveGain = settings.AdditiveGain; s.Settings.BlurPasses = settings.BlurPasses;
+     s.Settings.Grade = settings.Grade; s.Settings.InternalHDR = settings.InternalHDR;
++    // Round B: the frame's tier decision (incl. the quality governor's
++    // override) reaches the native post, mirroring SdlPostTier's
++    // subtraction semantics -- REDUCED keeps the tone/grade composite and
++    // subtracts bloom; OFF runs no chain. Before this the governor's post
++    // steps only re-armed the legacy path.
++    {
++        const int tier = Gpu->Post_Tier_State();
++        static int logged_tier = -1;
++        if (tier == SdlPostTier::TIER_OFF) {
++            s.Settings.Count = 0;
++        } else if (tier == SdlPostTier::TIER_REDUCED) {
++            s.Settings.BloomIntensity = 0;
++            s.Settings.Clarity = 0;
++        }
++        if (tier != logged_tier) {
++            logged_tier = tier;
++            std::fprintf(stderr, "[post] native tier %s\n",
++                tier == SdlPostTier::TIER_OFF ? "off"
++                : tier == SdlPostTier::TIER_REDUCED ? "reduced" : "full");
++        }
++    }
+     s.Presentation = Gpu->Back_Buffer_Target();
+     s.Routed = s.Processor.Prepare(*Gpu, s.Presentation, s.Settings, s.Scene) && s.Processor.Active();
+     if (s.Routed) {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 6ffcecc..129a3da 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -363,6 +363,7 @@ public:
+ 	/// re-decides the stored chain under it.  The environment's ZH_POST_TIER still
+ 	/// wins when the override is none.
+ 	void Set_Post_Tier_Override(int tier);
++	int Post_Tier_State() const { return PostTierState; }	///< SdlPostTier::Tier as decided (Round B: the native post reads it)
+ 	/// The registered finish: record the chain's steps (SdlPostChainPlan) into
+ 	/// the batch currently being recorded, between the world draws and the
+ 	/// interface draws.  False, recording nothing, when the chain is not armed,
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+index a4aa96a..4f47d72 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <vector>
+ 
+@@ -35,6 +36,7 @@ struct SdlPostProcess::Impl
+         unsigned Width = 0, Height = 0, Format = 0;
+         SDL_GPUTexture *Scene8 = nullptr, *SceneHDR = nullptr;
+         SDL_GPUTexture *Chain[2] = {}, *Bloom[2] = {};
++        SDL_GPUTexture *Half = nullptr; // half-resolution scene copy the bloom extract reads (Round B)
+     };
+     SdlGpuFrame *Owner = nullptr;
+     SDL_GPUDevice *Device = nullptr;
+@@ -50,6 +52,68 @@ struct SdlPostProcess::Impl
+     std::string LastError;
+     unsigned long long Creations = 0;
+     TestFailure FailureForTest = TestFailure::None;
++    // Flag-file profiler (Round B): off unless prof.flag sits in the run-log
++    // folder (checked once). Measures CPU-side submit (record) time per post
++    // pass; SDL3 GPU exposes no public timestamp queries, so the log lines
++    // say cpu-submit, never GPU time.
++    bool ProfChecked = false, ProfEnabled = false;
++    uint64_t ProfLastLogNs = 0;
++    struct ProfStat { double Ms = 0; unsigned Count = 0; };
++    ProfStat ProfStats[POST_SHADER_COUNT];
++    unsigned ProfFrames = 0, ProfDraws = 0;
++    void check_prof()
++    {
++        if (ProfChecked) return;
++        ProfChecked = true;
++        const char *dir = std::getenv("ZH_USER_DATA_DIR");
++        if (!dir || !*dir) return;
++        const std::string base(dir);
++        const std::string paths[2] = {base + "/prof.flag", base + "/../prof.flag"};
++        for (const std::string &path : paths) {
++            if (std::FILE *f = std::fopen(path.c_str(), "rb")) {
++                std::fclose(f);
++                ProfEnabled = true;
++                ProfLastLogNs = SDL_GetTicksNS();
++                std::fprintf(stderr, "[prof] enabled (prof.flag): post-pass cpu-submit times every 30 s\n");
++                return;
++            }
++        }
++    }
++    void prof_log_if_due()
++    {
++        if (!ProfEnabled) return;
++        const uint64_t now = SDL_GetTicksNS();
++        if (now - ProfLastLogNs < 30000000000ull) return;
++        ProfLastLogNs = now;
++        double total = 0;
++        for (unsigned id = 0; id < POST_SHADER_COUNT; ++id) {
++            const ProfStat &st = ProfStats[id];
++            if (!st.Count) continue;
++            total += st.Ms;
++            std::fprintf(stderr, "[prof] pass %s cpu-submit avg %.3f ms count %u\n",
++                prof_name(id), st.Ms / st.Count, st.Count);
++        }
++        std::fprintf(stderr, "[prof] post draws %u frames %u cpu-submit total %.2f ms (30 s window)\n",
++            ProfDraws, ProfFrames, total);
++        for (ProfStat &st : ProfStats) st = {};
++        ProfFrames = 0; ProfDraws = 0;
++    }
++    static const char *prof_name(unsigned id)
++    {
++        switch (id) {
++        case POST_SHADER_COPY: return "copy";
++        case POST_SHADER_TONE_MAP: return "tone-map";
++        case POST_SHADER_TONE_MAP_WIDE: return "tone-map-wide";
++        case POST_SHADER_BLOOM_EXTRACT: return "bloom-extract";
++        case POST_SHADER_BLOOM_BLUR: return "bloom-blur";
++        case POST_SHADER_BLOOM_COMPOSITE: return "bloom-composite";
++        case POST_SHADER_BLOOM_COMPOSITE_WIDE: return "bloom-composite-wide";
++        case POST_SHADER_FXAA: return "fxaa";
++        case POST_SHADER_SHARPEN: return "sharpen";
++        case POST_SHADER_AO: return "ao";
++        default: return "other";
++        }
++    }
+     bool fault(TestFailure point) const { return FailureForTest == point; }
+ 
+     bool fail(const std::string &reason)
+@@ -78,7 +142,7 @@ struct SdlPostProcess::Impl
+     void dispose_images(Images &images, bool recorded)
+     {
+         SDL_GPUTexture *all[] = {images.Scene8, images.SceneHDR, images.Chain[0], images.Chain[1],
+-            images.Bloom[0], images.Bloom[1]};
++            images.Bloom[0], images.Bloom[1], images.Half};
+         for (SDL_GPUTexture *image : all) if (image) {
+             if (recorded) Owner->Release_After_Batch(image, nullptr);
+             else SDL_ReleaseGPUTexture(Device, image);
+@@ -121,11 +185,17 @@ struct SdlPostProcess::Impl
+             }
+             const unsigned format = id == POST_SHADER_BLOOM_EXTRACT || id == POST_SHADER_BLOOM_BLUR
+                 ? FLOAT_FORMAT : presentationFormat;
+-            SDL_GPUGraphicsPipeline *&pipeline = program.Pipelines[format_slot(format)];
++            // The half-res bloom downsample writes the float Half target
++            // through the copy program, so copy also builds its float slot.
++            const unsigned formats[2] = {format,
++                id == POST_SHADER_COPY ? FLOAT_FORMAT : format};
++            for (unsigned f = 0; f < 2; ++f) {
++            if (f == 1 && formats[1] == formats[0]) break;
++            SDL_GPUGraphicsPipeline *&pipeline = program.Pipelines[format_slot(formats[f])];
+             if (!pipeline) {
+                 if (fault(TestFailure::Pipeline)) return fail("injected pipeline failure");
+                 SDL_GPUColorTargetDescription colour = {};
+-                colour.format = SDL_GPUTextureFormat(format);
++                colour.format = SDL_GPUTextureFormat(formats[f]);
+                 SDL_GPUGraphicsPipelineCreateInfo info = {};
+                 info.vertex_shader = Vertex; info.fragment_shader = program.Shader;
+                 info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+@@ -139,6 +209,7 @@ struct SdlPostProcess::Impl
+                 if (!pipeline) return fail(std::string("post pipeline: ") + SDL_GetError());
+                 ++Creations;
+             }
++            }
+         }
+         return true;
+     }
+@@ -163,6 +234,19 @@ struct SdlPostProcess::Impl
+         for (unsigned i = 0; ok && bloom && i < 2; ++i)
+             ok = ensure(next.Bloom[i], std::max(width / PostProcess::BLOOM_DIVISOR, 1u),
+                 std::max(height / PostProcess::BLOOM_DIVISOR, 1u), FLOAT_FORMAT);
++        // The half-resolution scene copy (Round B) is best-effort: without
++        // it the bloom extract reads the full scene, as before.
++        if (ok && bloom && !next.Half
++            && SDL_GPUTextureSupportsFormat(Device, SDL_GPUTextureFormat(FLOAT_FORMAT),
++                SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
++            SDL_GPUTextureCreateInfo info = {};
++            info.type = SDL_GPU_TEXTURETYPE_2D; info.format = SDL_GPUTextureFormat(FLOAT_FORMAT);
++            info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
++            info.width = std::max(width / 2, 1u); info.height = std::max(height / 2, 1u);
++            info.layer_count_or_depth = info.num_levels = 1; info.sample_count = SDL_GPU_SAMPLECOUNT_1;
++            next.Half = SDL_CreateGPUTexture(Device, &info);
++            if (next.Half) { ++Creations; created.push_back(next.Half); }
++        }
+         if (!ok) {
+             for (SDL_GPUTexture *image : created) SDL_ReleaseGPUTexture(Device, image);
+             return false;
+@@ -206,8 +290,15 @@ struct SdlPostProcess::Impl
+         constants.Grade[0] = ungraded ? 0.0f : Settings.Grade; constants.Grade[1] = PostProcess::GRADE_CONTRAST;
+         constants.Grade[2] = PostProcess::GRADE_SATURATION; constants.Grade[3] = PostProcess::GRADE_SPLIT;
+         const SdlNativeUniformBlock block = {1, 0, &constants, sizeof(constants)};
+-        return Owner->Record_Native_Draw(destination, draw, program.Uniforms ? &block : nullptr,
+-            program.Uniforms ? 1 : 0) || fail("native post draw was refused");
++        const uint64_t prof_t0 = ProfEnabled ? SDL_GetTicksNS() : 0;
++        const bool recorded = Owner->Record_Native_Draw(destination, draw,
++            program.Uniforms ? &block : nullptr, program.Uniforms ? 1 : 0);
++        if (ProfEnabled && recorded) {
++            ProfStats[id].Ms += double(SDL_GetTicksNS() - prof_t0) / 1.0e6;
++            ++ProfStats[id].Count;
++            ++ProfDraws;
++        }
++        return recorded || fail("native post draw was refused");
+     }
+ };
+ 
+@@ -267,6 +358,7 @@ bool SdlPostProcess::Prepare(SdlGpuFrame &frame, const SdlTarget &presentation,
+     const bool hdr = requested.Chain[0] == DX11_POST_BLOOM;
+     const bool bloom = hdr && (s.Settings.BloomIntensity > 0 || s.Settings.Clarity > 0);
+     std::vector<PostShaderProgram> needed = {hdr ? POST_SHADER_TONE_MAP : POST_SHADER_COPY};
++    if (bloom) needed.push_back(POST_SHADER_COPY); // the half-res downsample (Round B)
+     bool chainAO = false;
+     for (unsigned i = 0; i < requested.Count; ++i) {
+         if (requested.Chain[i] == DX11_POST_BLOOM) {
+@@ -294,6 +386,7 @@ bool SdlPostProcess::Finish(SdlGpuFrame &frame, const SdlTarget &scene, const Sd
+     const SdlPostSceneInputs *beforePost)
+ {
+     Impl &s = *State; s.Finished = s.FailedFinish = false;
++    s.check_prof();
+     if (!s.Enabled) return true;
+     if (!s.Armed || s.Owner != &frame || frame.Scene_Frame() != s.Frame || frame.Scene_Generation() != s.Generation
+         || !same_target(scene, s.Scene) || !same_target(presentation, s.Presentation))
+@@ -320,7 +413,22 @@ bool SdlPostProcess::Finish(SdlGpuFrame &frame, const SdlTarget &scene, const Sd
+             } else {
+                 const unsigned w = std::max(scene.Width / PostProcess::BLOOM_DIVISOR, 1u);
+                 const unsigned h = std::max(scene.Height / PostProcess::BLOOM_DIVISOR, 1u);
+-                if (!s.pass(POST_SHADER_BLOOM_EXTRACT, source, scene.Width, scene.Height,
++                // Round B: the bright pass reads a half-resolution copy of
++                // the scene (one linear downsample) instead of the full
++                // float scene; the glow is low-frequency, so the quarter-
++                // resolution extract loses nothing visible and the full-
++                // resolution read leaves the frame's bandwidth budget.
++                SDL_GPUTexture *extract_source = source;
++                unsigned extract_width = scene.Width, extract_height = scene.Height;
++                if (s.Targets.Half) {
++                    const unsigned hw = std::max(scene.Width / 2, 1u);
++                    const unsigned hh = std::max(scene.Height / 2, 1u);
++                    if (!s.pass(POST_SHADER_COPY, source, scene.Width, scene.Height,
++                        s.target(s.Targets.Half, hw, hh, FLOAT_FORMAT))) return false;
++                    extract_source = s.Targets.Half;
++                    extract_width = hw; extract_height = hh;
++                }
++                if (!s.pass(POST_SHADER_BLOOM_EXTRACT, extract_source, extract_width, extract_height,
+                     s.target(s.Targets.Bloom[0], w, h, FLOAT_FORMAT))) return false;
+                 const bool clarity = s.Settings.Clarity > 0;
+                 const unsigned pairs = std::max(s.Settings.BloomIntensity > 0 ? s.Settings.BlurPasses : 0u,
+@@ -351,6 +459,7 @@ bool SdlPostProcess::Finish(SdlGpuFrame &frame, const SdlTarget &scene, const Sd
+         source = destination.Colour;
+     }
+     s.FailedFinish = false; s.Finished = true;
++    if (s.ProfEnabled) { ++s.ProfFrames; s.prof_log_if_due(); }
+     return true;
+ }
+ 

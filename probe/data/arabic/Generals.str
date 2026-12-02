@@ -29801,3 +29801,483 @@ END
 GUI:ZoomToCursor
 "التقريب إلى المؤشّر"
 END
+
+GUI:AddTeam0
+"إضافة إلى الفريق 0"
+END
+
+GUI:AddTeam0Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 0"
+END
+
+GUI:AddTeam1
+"إضافة إلى الفريق 1"
+END
+
+GUI:AddTeam1Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 1"
+END
+
+GUI:AddTeam2
+"إضافة إلى الفريق 2"
+END
+
+GUI:AddTeam2Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 2"
+END
+
+GUI:AddTeam3
+"إضافة إلى الفريق 3"
+END
+
+GUI:AddTeam3Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 3"
+END
+
+GUI:AddTeam4
+"إضافة إلى الفريق 4"
+END
+
+GUI:AddTeam4Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 4"
+END
+
+GUI:AddTeam5
+"إضافة إلى الفريق 5"
+END
+
+GUI:AddTeam5Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 5"
+END
+
+GUI:AddTeam6
+"إضافة إلى الفريق 6"
+END
+
+GUI:AddTeam6Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 6"
+END
+
+GUI:AddTeam7
+"إضافة إلى الفريق 7"
+END
+
+GUI:AddTeam7Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 7"
+END
+
+GUI:AddTeam8
+"إضافة إلى الفريق 8"
+END
+
+GUI:AddTeam8Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 8"
+END
+
+GUI:AddTeam9
+"إضافة إلى الفريق 9"
+END
+
+GUI:AddTeam9Description
+"يضيف الوحدات المحددة حاليًا إلى الفريق 9"
+END
+
+GUI:ArmyGround
+"برّي"
+END
+
+GUI:ArmyHelicoptersShort
+"مروحيات"
+END
+
+GUI:ArmyMapShort
+"الخريطة"
+END
+
+GUI:ArmyPlanesShort
+"طائرات"
+END
+
+GUI:ArmyScreenShort
+"الشاشة"
+END
+
+GUI:FullDetailAtDistance
+"التفاصيل الكاملة عن بُعد"
+END
+
+GUI:GameSpeedMissions
+"سرعة اللعب في المهام"
+END
+
+GUI:GameSpeedMissions0
+"1.0×"
+END
+
+GUI:GameSpeedMissions1
+"1.25×"
+END
+
+GUI:GameSpeedMissions2
+"1.5×"
+END
+
+GUI:GameSpeedMissions3
+"2.0×"
+END
+
+GUI:GroundFoliage
+"الغطاء النباتي الأرضي"
+END
+
+GUI:HitFlash
+"وميض الإصابة"
+END
+
+GUI:HotkeysCommandALL_CHEER
+"هتاف الجميع"
+END
+
+GUI:HotkeysCommandCREATE_FORMATION
+"إنشاء تشكيل"
+END
+
+GUI:HotkeysCommandCREATE_TEAM0
+"إنشاء الفريق 0"
+END
+
+GUI:HotkeysCommandCREATE_TEAM1
+"إنشاء الفريق 1"
+END
+
+GUI:HotkeysCommandCREATE_TEAM2
+"إنشاء الفريق 2"
+END
+
+GUI:HotkeysCommandCREATE_TEAM3
+"إنشاء الفريق 3"
+END
+
+GUI:HotkeysCommandCREATE_TEAM4
+"إنشاء الفريق 4"
+END
+
+GUI:HotkeysCommandCREATE_TEAM5
+"إنشاء الفريق 5"
+END
+
+GUI:HotkeysCommandCREATE_TEAM6
+"إنشاء الفريق 6"
+END
+
+GUI:HotkeysCommandCREATE_TEAM7
+"إنشاء الفريق 7"
+END
+
+GUI:HotkeysCommandCREATE_TEAM8
+"إنشاء الفريق 8"
+END
+
+GUI:HotkeysCommandCREATE_TEAM9
+"إنشاء الفريق 9"
+END
+
+GUI:HotkeysCommandOPTIONS
+"الخيارات"
+END
+
+GUI:HotkeysCommandSCATTER
+"تفريق"
+END
+
+GUI:HotkeysCommandSELECT_MATCHING_UNITS
+"تحديد الوحدات المماثلة"
+END
+
+GUI:HotkeysCommandSELECT_NEXT_UNIT
+"تحديد الوحدة التالية"
+END
+
+GUI:HotkeysCommandSELECT_PREV_UNIT
+"تحديد الوحدة السابقة"
+END
+
+GUI:HotkeysCommandSELECT_TEAM0
+"تحديد الفريق 0"
+END
+
+GUI:HotkeysCommandSELECT_TEAM1
+"تحديد الفريق 1"
+END
+
+GUI:HotkeysCommandSELECT_TEAM2
+"تحديد الفريق 2"
+END
+
+GUI:HotkeysCommandSELECT_TEAM3
+"تحديد الفريق 3"
+END
+
+GUI:HotkeysCommandSELECT_TEAM4
+"تحديد الفريق 4"
+END
+
+GUI:HotkeysCommandSELECT_TEAM5
+"تحديد الفريق 5"
+END
+
+GUI:HotkeysCommandSELECT_TEAM6
+"تحديد الفريق 6"
+END
+
+GUI:HotkeysCommandSELECT_TEAM7
+"تحديد الفريق 7"
+END
+
+GUI:HotkeysCommandSELECT_TEAM8
+"تحديد الفريق 8"
+END
+
+GUI:HotkeysCommandSELECT_TEAM9
+"تحديد الفريق 9"
+END
+
+GUI:HotkeysCommandSTOP
+"إيقاف"
+END
+
+GUI:HotkeysCommandTAKE_SCREENSHOT
+"التقاط صورة للشاشة"
+END
+
+GUI:HotkeysCommandTOGGLE_CONTROL_BAR
+"إظهار شريط التحكم أو إخفاؤه"
+END
+
+GUI:HotkeysCommandVIEW_COMMAND_CENTER
+"عرض مركز القيادة"
+END
+
+GUI:HotkeysCommandVIEW_LAST_RADAR_EVENT
+"عرض آخر حدث على الرادار"
+END
+
+GUI:HotkeysCommandVIEW_TEAM0
+"توسيط الفريق 0"
+END
+
+GUI:HotkeysCommandVIEW_TEAM1
+"توسيط الفريق 1"
+END
+
+GUI:HotkeysCommandVIEW_TEAM2
+"توسيط الفريق 2"
+END
+
+GUI:HotkeysCommandVIEW_TEAM3
+"توسيط الفريق 3"
+END
+
+GUI:HotkeysCommandVIEW_TEAM4
+"توسيط الفريق 4"
+END
+
+GUI:HotkeysCommandVIEW_TEAM5
+"توسيط الفريق 5"
+END
+
+GUI:HotkeysCommandVIEW_TEAM6
+"توسيط الفريق 6"
+END
+
+GUI:HotkeysCommandVIEW_TEAM7
+"توسيط الفريق 7"
+END
+
+GUI:HotkeysCommandVIEW_TEAM8
+"توسيط الفريق 8"
+END
+
+GUI:HotkeysCommandVIEW_TEAM9
+"توسيط الفريق 9"
+END
+
+GUI:HudLayout
+"تخطيط الواجهة"
+END
+
+GUI:HudLayout0
+"Reforged"
+END
+
+GUI:HudLayout1
+"بأسلوب Red Alert"
+END
+
+GUI:HudLayout2
+"كلاسيكي"
+END
+
+GUI:HudWidth
+"عرض الواجهة"
+END
+
+GUI:HudWidth0
+"ملء الشاشة"
+END
+
+GUI:HudWidth1
+"21:9"
+END
+
+GUI:HudWidth2
+"16:9"
+END
+
+GUI:Language6
+"العربية"
+END
+
+GUI:LanguageFilter
+"مرشّح اللغة"
+END
+
+GUI:MapAwareWaveHeading
+"أمواج واعية بالخريطة"
+END
+
+GUI:MinimapSize
+"حجم الخريطة المصغّرة"
+END
+
+GUI:SaveView5
+"تعيين الإشارة المرجعية 5"
+END
+
+GUI:SaveView5Description
+"حفظ موقع الخريطة في الإشارة المرجعية 5"
+END
+
+GUI:SaveView6
+"تعيين الإشارة المرجعية 6"
+END
+
+GUI:SaveView6Description
+"حفظ موقع الخريطة في الإشارة المرجعية 6"
+END
+
+GUI:SaveView7
+"تعيين الإشارة المرجعية 7"
+END
+
+GUI:SaveView7Description
+"حفظ موقع الخريطة في الإشارة المرجعية 7"
+END
+
+GUI:SaveView8
+"تعيين الإشارة المرجعية 8"
+END
+
+GUI:SaveView8Description
+"حفظ موقع الخريطة في الإشارة المرجعية 8"
+END
+
+GUI:SelectHero
+"تحديد البطل"
+END
+
+GUI:SelectHeroDescription
+"تحديد وحدة البطل وتوسيط العرض عليها"
+END
+
+GUI:SelectionOutlines
+"خطوط تحديد الوحدات"
+END
+
+GUI:SidebarAll
+"الكل"
+END
+
+GUI:SidebarRepair
+"إصلاح"
+END
+
+GUI:SidebarSell
+"بيع"
+END
+
+GUI:SidebarTab0
+"المباني"
+END
+
+GUI:SidebarTab1
+"الترقيات والقوى"
+END
+
+GUI:SidebarTab2
+"المشاة"
+END
+
+GUI:SidebarTab3
+"المركبات"
+END
+
+GUI:SunShafts
+"أشعة الشمس"
+END
+
+GUI:SunShafts0
+"مطفأة"
+END
+
+GUI:SunShafts1
+"منخفضة"
+END
+
+GUI:SunShafts2
+"عالية"
+END
+
+GUI:UnderwaterClarity
+"وضوح الماء الضحل"
+END
+
+GUI:ViewView5
+"عرض الإشارة المرجعية 5"
+END
+
+GUI:ViewView5Description
+"عرض موقع الخريطة المحفوظ في الإشارة المرجعية 5"
+END
+
+GUI:ViewView6
+"عرض الإشارة المرجعية 6"
+END
+
+GUI:ViewView6Description
+"عرض موقع الخريطة المحفوظ في الإشارة المرجعية 6"
+END
+
+GUI:ViewView7
+"عرض الإشارة المرجعية 7"
+END
+
+GUI:ViewView7Description
+"عرض موقع الخريطة المحفوظ في الإشارة المرجعية 7"
+END
+
+GUI:ViewView8
+"عرض الإشارة المرجعية 8"
+END
+
+GUI:ViewView8Description
+"عرض موقع الخريطة المحفوظ في الإشارة المرجعية 8"
+END
+
+TOOLTIP:HudLayout
+"يبقي Reforged شريط الأوامر في الأسفل مع كل ما أضافته هذه النسخة: تبويبات البناء، ومفاتيح الإشارة فوق الخريطة المصغّرة، وقائمة الإنتاج، وقائمة الفرق مع صينية إنتاجها، وزرّ البطل، ورموز الأسلحة الخارقة، وقوى الجنرال في صينية. أما الكلاسيكي فيعرض الشريط كما في اللعبة الأصلية دون شيء من ذلك: الأسلحة الخارقة مكتوبة بالاسم والوقت، وقوى الجنرال في عمود واحد يصعد من الأسفل عند الحافة اليمنى. وأسلوب Red Alert ينقل البناء والتدريب إلى شريط جانبي أيمن، ويضع أوامر الوحدات المحددة في شريط سفلي، ويأخذ مفاتيح Red Alert 2 حيث تناسب هذه اللعبة: Q W E R لتبويبات البناء، وD للنشر، وL للبيع، وK للإصلاح، وZ مضغوطًا لنقاط المسار. يتشارك Reforged والكلاسيكي مفاتيح اللعبة، ولأسلوب Red Alert مفاتيحه؛ وتتغيّر كلتاهما في صفحة المفاتيح."
+END
+
+Tooltip:LoadProgress
+"جارٍ التحميل"
+END

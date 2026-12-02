@@ -304,6 +304,42 @@ public class RfxGameActivity extends SDLActivity {
     // "key = value" form; the engine reads its "Language" key before
     // anything else loads (registry.cpp). Keep every other line the
     // file carries; set only the Language line, deterministically.
+    // The engine has two language selectors: the registry/-language
+    // token (CSF + fonts) and Options.ini's TextLanguage (the string
+    // overlay the in-game options combo edits).  Left apart, picking
+    // Arabic in the launcher and Arabic in the game produced different
+    // interfaces.  One launcher choice now writes both: TextLanguage
+    // takes the token's index in ENGINE_LANGUAGES, whose order is the
+    // engine's TEXT_LANGUAGE enum (english 0 .. arabic 6).
+    private void syncTextLanguage(java.io.File userDir, String token) {
+        try {
+            if (userDir == null) return;
+            int index = 0;
+            for (int i = 0; i < ENGINE_LANGUAGES.length; i++) {
+                if (ENGINE_LANGUAGES[i].equals(token)) { index = i; break; }
+            }
+            java.io.File ini = new java.io.File(userDir, "Options.ini");
+            StringBuilder out = new StringBuilder();
+            if (ini.isFile()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.FileReader(ini));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String t = line.trim();
+                    int eq = t.indexOf('=');
+                    String key = eq >= 0 ? t.substring(0, eq).trim() : t;
+                    if (key.equalsIgnoreCase("TextLanguage")) continue;
+                    out.append(line).append("\\n");
+                }
+                r.close();
+            }
+            out.append("TextLanguage = ").append(index).append("\\n");
+            java.io.FileWriter w = new java.io.FileWriter(ini);
+            w.write(out.toString());
+            w.close();
+        } catch (Exception ignored) {}
+    }
+
     private void syncRegistryLanguage(java.io.File userDir, String token) {
         try {
             if (userDir == null) return;
@@ -452,6 +488,7 @@ public class RfxGameActivity extends SDLActivity {
         } catch (Exception ignored) {}
         applyInterfaceScale(userDir);
         syncRegistryLanguage(userDir, engineLanguageToken());
+        syncTextLanguage(userDir, engineLanguageToken());
         // v1.26 law, unchanged: ZH_RENDER_SCALE is NOT set. The scaled
         // path renders the shell broken below 100 (v1.25 device
         // finding); rendering stays clamped to full size until the
@@ -494,6 +531,27 @@ public class RfxGameActivity extends SDLActivity {
             getWindow().addFlags(
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Exception ignored) {}
+        markGameMode();
+    }
+
+    // Android game mode (ADPF, API 31+): tell the system this process
+    // is in gameplay so the performance hint and thermal policy treat
+    // it as a game. Crash-safe: any failure is logged and ignored.
+    private void markGameMode() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.app.GameManager gm = (android.app.GameManager)
+                    getSystemService(android.content.Context.GAME_SERVICE);
+                if (gm != null) {
+                    gm.setGameState(new android.app.GameState(
+                        true, android.app.GameState.MODE_GAMEPLAY));
+                    Log.i(TAG, "ADPF: game state set (gameplay)");
+                    markGameStage("adpf-gameplay");
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "ADPF unavailable", e);
+        }
     }
 
     @Override
@@ -569,6 +627,26 @@ edit(MANIFEST, [(
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
     </application>''',
 )])
+
+# ---------------- 2b) Manifest: mark the app as a game (Round B) --------
+# android:appCategory="game" puts the app in Android's game mode
+# surface (game dashboard, performance hints). The base manifest's
+# <application> opening tag is matched by regex (its attribute layout
+# is the host's), with fail-fast asserts.
+import re as _re
+_manifest = open(MANIFEST, encoding='utf-8').read()
+_app_tags = _re.findall(r'<application\b[^>]*>', _manifest)
+if len(_app_tags) != 1:
+    sys.exit(f'phase3: manifest <application> count != 1 ({len(_app_tags)})')
+if 'android:appCategory' in _app_tags[0]:
+    if 'android:appCategory="game"' not in _app_tags[0]:
+        sys.exit('phase3: manifest appCategory present but not game')
+else:
+    _manifest = _re.sub(r'(<application\b[^>]*?)(\s*>)',
+                        r'\1 android:appCategory="game"\2',
+                        _manifest, count=1)
+    open(MANIFEST, 'w', encoding='utf-8').write(_manifest)
+    print('edited', os.path.relpath(MANIFEST, SRC), '(appCategory=game)')
 
 # ---------------- 3) SetupActivity: the run log in Help (v1.29) --------
 # The tests page is gone (owner's launcher order, 2026-11-20); its log

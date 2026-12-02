@@ -1,0 +1,363 @@
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+index b190493..022e815 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+@@ -408,7 +408,9 @@ IRegion2D HudFitAspect( const IRegion2D &cell, Int w, Int h );
+ struct HudLayoutRects
+ {
+ 	Int layout;												///< HUD_LAYOUT_CLASSIC or HUD_LAYOUT_SIDEBAR, as laid out
+-	Real scale;												///< k: design pixels to screen pixels
++	Real scale;												///< k: design pixels to screen pixels (grown, under Sidebar)
++	Real growth;													///< the interface-size growth applied to k (1 = none; Sidebar only)
++	Int cameoRows;												///< cameo rows that fit under the growth (HUD_SIDEBAR_CAMEO_ROWS at growth 1)
+ 	IRegion2D screen;									///< 0,0 W x H
+ 	IRegion2D world;									///< what the 3D view draws: the whole screen in phase 1
+ 	IRegion2D area;										///< HudAreaForScreen: the centred part the interface keeps to
+@@ -462,6 +464,16 @@ struct HudLayoutRects
+ //-------------------------------------------------------------------------------------------------
+ void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, HudLayoutRects *out );
+ 
++//-------------------------------------------------------------------------------------------------
++/** HudLayoutForScreen with the owner's interface size (GXUiScale::userScale, 1 = 100%): under
++* Sidebar the whole layout grows by one uniform factor -- sidebar, strip, card and cameos
++* together, the way the Classic bar grows -- capped by the strip fitting the area, the sidebar
++* staying under 38% of the area width, and at least three cameo rows fitting between the picker
++* and the arrows (the picker scrolls, so fewer rows is a page size, not a loss).  The rows that
++* fit land in out->cameoRows and the factor in out->growth.  Classic ignores uiScale: the bar
++* grows through ControlBarBarGrowthFor. */
++void HudLayoutForScreenScaled( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, Real uiScale, HudLayoutRects *out );
++
+ //-------------------------------------------------------------------------------------------------
+ inline Real TheUIScale( void )
+ {
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp
+index acfcb15..b8851c9 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp
+@@ -156,7 +156,7 @@ namespace
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+-void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, HudLayoutRects *out )
++void HudLayoutForScreenScaled( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, Real uiScale, HudLayoutRects *out )
+ {
+ 	if( out == NULL )
+ 		return;
+@@ -174,9 +174,36 @@ void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudW
+ 	Real k = (Real)screenHeight / DESIGN_H;
+ 	if( (Real)areaW / DESIGN_MIN_AREA_W < k )
+ 		k = (Real)areaW / DESIGN_MIN_AREA_W;		// narrower than 1328:1080: shrink so the strip still fits
+-	out->scale = k;
++	out->growth = 1.0f;
++	out->cameoRows = HUD_SIDEBAR_CAMEO_ROWS;
+ 	if( out->layout == HUD_LAYOUT_CLASSIC )
++	{
++		out->scale = k;
+ 		return;
++	}
++
++	// The owner's interface size grows the whole sidebar layout by one uniform factor, the way
++	// the Classic bar grows (ControlBarBarScaleY): sidebar, strip, card and cameos together, so
++	// the HUD stays one piece instead of the pieces around an ungrown sidebar scaling past it.
++	// Three physical caps, none shrinking below the authored size: the strip and sidebar still
++	// fit the area side by side, the sidebar stays under 38% of the area width, and at least
++	// three cameo rows fit between the picker (top 491) and the arrows (36 up from the foot) --
++	// the picker scrolls by rows, so growth trades rows per page for bigger cameos.
++	Real g = uiScale > 1.0f ? uiScale : 1.0f;
++	const Real gArea = (Real)areaW / ( DESIGN_MIN_AREA_W * k );
++	if( g > gArea )
++		g = gArea;
++	const Real gSide = 0.38f * (Real)areaW / ( ( DESIGN_W - DESIGN_SIDEBAR_X ) * k );
++	if( g > gSide )
++		g = gSide;
++	const Real gRows = (Real)screenHeight / ( 760.0f * k );
++	if( g > gRows )
++		g = gRows;
++	if( g < 1.0f )
++		g = 1.0f;
++	k *= g;
++	out->growth = g;
++	out->scale = k;
+ 
+ 	HudMapper m;
+ 	m.k = k;
+@@ -216,7 +243,16 @@ void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudW
+ 	m.sidebarTop( &out->pickerAll, 1624, 459, 50, 28 );
+ 	for( Int i = 0; i < HUD_SIDEBAR_PICKER_CHIPS; ++i )
+ 		m.sidebarTop( &out->pickerChips[ i ], 1680.0f + 56.0f * i, 459, 50, 28 );
+-	for( Int row = 0; row < HUD_SIDEBAR_CAMEO_ROWS; ++row )
++	// the rows that fit between the grid's top and the arrows at this growth; the rest stay zero
++	// (memset above) and the picker pages by out->cameoRows
++	const Int gridAvail = m.by( 1044 ) - m.ty( 491 );
++	Int rows = ( gridAvail - m.len( 75 ) ) / m.len( 79 ) + 1;
++	if( rows < 1 )
++		rows = 1;
++	if( rows > HUD_SIDEBAR_CAMEO_ROWS )
++		rows = HUD_SIDEBAR_CAMEO_ROWS;
++	out->cameoRows = rows;
++	for( Int row = 0; row < rows; ++row )
+ 		for( Int col = 0; col < HUD_SIDEBAR_CAMEO_COLUMNS; ++col )
+ 			m.sidebarTop( &out->cameos[ row * HUD_SIDEBAR_CAMEO_COLUMNS + col ],
+ 										1624.0f + 98.0f * col, 491.0f + 79.0f * row, 92, 75 );
+@@ -248,6 +284,11 @@ void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudW
+ }
+ 
+ 
++void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, HudLayoutRects *out )
++{
++	HudLayoutForScreenScaled( screenWidth, screenHeight, layout, hudWidth, 1.0f, out );
++}
++
+ Display::Display()
+ {
+ 	m_viewList = NULL;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp
+index 8bdc635..2d30b03 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp
+@@ -158,6 +158,7 @@ namespace
+ 	DisplayString *s_keyText[ SIDEBAR_TAB_COUNT ];	///< each tab's key letter, set in Sidebar_update
+ 	UnicodeString s_keyShown[ SIDEBAR_TAB_COUNT ];
+ 	IRegion2D s_cells[ HUD_SIDEBAR_CAMEOS ];				///< the cameo cells on screen, the wells drawn under them
++	Int s_cameoRows = HUD_SIDEBAR_CAMEO_ROWS;			///< rows that fit at the current interface-size growth (HudLayoutRects::cameoRows)
+ 	IRegion2D s_cameoRoom[ HUD_SIDEBAR_CAMEOS ];		///< each cell less its inset: the most a cameo window takes
+ 
+ 	/// the tabs' pieces, <Prefix>SidebarTab<Kind>{,H,P,I}: bezel and glyph baked in
+@@ -580,7 +581,8 @@ static void drawBox( GameWindow *window, WinInstanceData *instData )
+ 	const Image *well = Sidebar_image( "CameoWell" );
+ 	if( well != NULL )
+ 		for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; i++ )
+-			TheDisplay->drawImage( well, s_cells[ i ].lo.x, s_cells[ i ].lo.y, s_cells[ i ].hi.x, s_cells[ i ].hi.y );
++			if( s_cells[ i ].width() > 0 && s_cells[ i ].height() > 0 )
++				TheDisplay->drawImage( well, s_cells[ i ].lo.x, s_cells[ i ].lo.y, s_cells[ i ].hi.x, s_cells[ i ].hi.y );
+ }
+ 
+ /// a cameo as the push button draws it, and on a research cell an up chevron in the top left corner,
+@@ -1393,8 +1395,10 @@ void Sidebar_layout( const HudLayoutRects &rects )
+ 	};
+ 	for( Int t = 0; t < SIDEBAR_TAB_COUNT; t++ )
+ 		grow( rects.tabs[ t ] );
++	s_cameoRows = rects.cameoRows > 0 ? rects.cameoRows : HUD_SIDEBAR_CAMEO_ROWS;
+ 	for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; i++ )
+-		grow( rects.cameos[ i ] );
++		if( rects.cameos[ i ].width() > 0 && rects.cameos[ i ].height() > 0 )
++			grow( rects.cameos[ i ] );
+ 	grow( rects.arrowUp );
+ 	grow( rects.arrowDown );
+ 	grow( rects.pickerAll );
+@@ -1408,11 +1412,18 @@ void Sidebar_layout( const HudLayoutRects &rects )
+ 		place( s_tabs[ t ], rects.tabs[ t ], box.lo );
+ 	for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; i++ )
+ 	{
+-		// the cell is the well; the cameo sits 3 px inside it at 1080
+-		const Int inset = max( REAL_TO_INT( CAMEO_INSET * rects.scale + 0.5f ), 1 );
++		// the cell is the well; the cameo sits 3 px inside it at 1080.  A cell the growth left
++		// no room for is zero: its window hides and the picker pages without it.
+ 		s_cells[ i ] = rects.cameos[ i ];
+ 		IRegion2D &room = s_cameoRoom[ i ];
+ 		room = rects.cameos[ i ];
++		if( room.width() <= 0 || room.height() <= 0 )
++		{
++			if( s_cameos[ i ] != NULL )
++				s_cameos[ i ]->winHide( TRUE );
++			continue;
++		}
++		const Int inset = max( REAL_TO_INT( CAMEO_INSET * rects.scale + 0.5f ), 1 );
+ 		room.lo.x += inset;
+ 		room.lo.y += inset;
+ 		room.hi.x -= inset;
+@@ -1526,7 +1537,7 @@ Int Sidebar_selectedTab( void )
+ //-------------------------------------------------------------------------------------------------
+ void Sidebar_scrollBy( Int rows )
+ {
+-	s_row = Sidebar_scroll( (Int)s_list.size(), HUD_SIDEBAR_CAMEO_COLUMNS, HUD_SIDEBAR_CAMEO_ROWS, s_row + rows );
++	s_row = Sidebar_scroll( (Int)s_list.size(), HUD_SIDEBAR_CAMEO_COLUMNS, s_cameoRows, s_row + rows );
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+@@ -2136,7 +2147,7 @@ void Sidebar_update( void )
+ 	}
+ 
+ 	const Int count = (Int)s_list.size();
+-	s_row = Sidebar_scroll( count, HUD_SIDEBAR_CAMEO_COLUMNS, HUD_SIDEBAR_CAMEO_ROWS, s_row );
++	s_row = Sidebar_scroll( count, HUD_SIDEBAR_CAMEO_COLUMNS, s_cameoRows, s_row );
+ 	// with factories or builders lit the cameos read their bars, so what none of them can build is
+ 	// greyed: each cameo as the best of them has it
+ 	static std::vector< Object * > lit;
+@@ -2147,13 +2158,14 @@ void Sidebar_update( void )
+ 		if( obj != NULL )
+ 			lit.push_back( obj );
+ 	}
++	const Int visibleCameos = s_cameoRows * HUD_SIDEBAR_CAMEO_COLUMNS;
+ 	for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; i++ )
+ 	{
+ 		GameWindow *win = s_cameos[ i ];
+ 		if( win == NULL )
+ 			continue;
+ 		const Int at = s_row * HUD_SIDEBAR_CAMEO_COLUMNS + i;
+-		if( at >= count )
++		if( i >= visibleCameos || at >= count )
+ 		{
+ 			win->winHide( TRUE );
+ 			GadgetButtonSetData( win, NULL );
+@@ -2209,7 +2221,7 @@ void Sidebar_update( void )
+ 	if( s_arrowUp != NULL )
+ 		s_arrowUp->winEnable( s_row > 0 );
+ 	if( s_arrowDown != NULL )
+-		s_arrowDown->winEnable( s_row < Sidebar_scroll( count, HUD_SIDEBAR_CAMEO_COLUMNS, HUD_SIDEBAR_CAMEO_ROWS, count ) );
++		s_arrowDown->winEnable( s_row < Sidebar_scroll( count, HUD_SIDEBAR_CAMEO_COLUMNS, s_cameoRows, count ) );
+ 
+ 	// the picker on every tab but the powers': Tümü, and a chip a factory (a builder on Bina), the
+ 	// first HUD_SIDEBAR_PICKER_CHIPS by ObjectID
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebarLayout.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebarLayout.cpp
+index ee6a910..14f5135 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebarLayout.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebarLayout.cpp
+@@ -17,6 +17,7 @@
+ #include "GameClient/ControlBarScheme.h"
+ #include "GameClient/ControlBarSidebar.h"
+ #include "GameClient/Display.h"
++#include "GameClient/GXUiScale.h"
+ #include "GameClient/DisplayString.h"
+ #include "GameClient/DisplayStringManager.h"
+ #include "GameClient/Drawable.h"
+@@ -301,9 +302,9 @@ void ControlBar::getHudLayoutRects( HudLayoutRects *out ) const
+ {
+ 	if( out == NULL )
+ 		return;
+-	HudLayoutForScreen( TheDisplay ? TheDisplay->getWidth() : 0, TheDisplay ? TheDisplay->getHeight() : 0,
++	HudLayoutForScreenScaled( TheDisplay ? TheDisplay->getWidth() : 0, TheDisplay ? TheDisplay->getHeight() : 0,
+ 		m_sidebarLayout ? HUD_LAYOUT_SIDEBAR : HUD_LAYOUT_CLASSIC,
+-		TheGlobalData ? TheGlobalData->m_hudWidth : (Int)HUD_WIDTH_FULL, out );
++		TheGlobalData ? TheGlobalData->m_hudWidth : (Int)HUD_WIDTH_FULL, GXUiScale::userScale(), out );
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
+index 6360cf5..e45e8ae 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp
+@@ -228,8 +228,8 @@ static Bool sidebarLayoutOn( void )
+ static HudLayoutRects hudRects( void )
+ {
+ 	HudLayoutRects r;
+-	HudLayoutForScreen( TheDisplay->getWidth(), TheDisplay->getHeight(),
+-											sidebarLayoutOn() ? HUD_LAYOUT_SIDEBAR : HUD_LAYOUT_CLASSIC, TheGlobalData->m_hudWidth, &r );
++	HudLayoutForScreenScaled( TheDisplay->getWidth(), TheDisplay->getHeight(),
++											sidebarLayoutOn() ? HUD_LAYOUT_SIDEBAR : HUD_LAYOUT_CLASSIC, TheGlobalData->m_hudWidth, GXUiScale::userScale(), &r );
+ 	return r;
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index b428ad4..d72549c 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -1828,7 +1828,11 @@ SdlGpuFrame::SdlGpuFrame() :
+ 	GpuDevice(NULL),
+ 	Window(NULL),
+ 	VSync(true),
+-	PresentationKnown(true),
++	// Not known until Configure_Presentation has actually applied a mode:
++	// starting "known" made the first call return early, so MAILBOX was
++	// never applied and the swapchain stayed on the FIFO default (the
++	// 60 -> 30 fps quantization seen on device, 1.31.1 test).
++	PresentationKnown(false),
+ 	BackBuffer(NULL),
+ 	DepthStencil(NULL),
+ 	FrontCopy(NULL),
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/GUICallbacks/W3DControlBar.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/GUICallbacks/W3DControlBar.cpp
+index d4c57e8..7ddb353 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/GUICallbacks/W3DControlBar.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/GUICallbacks/W3DControlBar.cpp
+@@ -36,6 +36,7 @@
+ #include "W3DDevice/GameClient/W3DGameWindow.h"
+ #include "GameClient/InGameUI.h"
+ #include "GameClient/Display.h"
++#include "GameClient/GXUiScale.h"
+ #include "GameClient/DisplayStringManager.h"
+ #include "GameClient/GameFont.h"
+ #include "GameClient/ControlBar.h"
+@@ -959,7 +960,7 @@ enum { STRIP_PLATE_W = 1600, STRIP_PLATE_H = 64, STRIP_PLATE_HEAD = 904, STRIP_P
+ static void drawSidebarBackground( void )
+ {
+ 	HudLayoutRects r;
+-	HudLayoutForScreen( TheDisplay->getWidth(), TheDisplay->getHeight(), HUD_LAYOUT_SIDEBAR, TheGlobalData->m_hudWidth, &r );
++	HudLayoutForScreenScaled( TheDisplay->getWidth(), TheDisplay->getHeight(), HUD_LAYOUT_SIDEBAR, TheGlobalData->m_hudWidth, GXUiScale::userScale(), &r );
+ 	const Color steel = GameMakeColor( 52, 58, 64, 255 );
+ 	const Color rim = GameMakeColor( 76, 84, 92, 255 );
+ 	const Color well = GameMakeColor( 14, 17, 20, 255 );
+diff --git a/GeneralsMD/Code/Tests/test_gameengine.cpp b/GeneralsMD/Code/Tests/test_gameengine.cpp
+index 3f94db2..e7fdc38 100644
+--- a/GeneralsMD/Code/Tests/test_gameengine.cpp
++++ b/GeneralsMD/Code/Tests/test_gameengine.cpp
+@@ -22626,6 +22626,70 @@ static void checkHudCells( const IRegion2D *const *cells, Int count, const IRegi
+ 	}
+ }
+ 
++TEST(hud_layout_sidebar_grows_with_interface_size)
++{
++	/* The sidebar layout under the owner's interface size (1.31.2): one uniform growth for the
++		 whole layout, capped by the strip fitting the area, the sidebar staying under 38% of the
++		 area width, and at least three cameo rows fitting; the picker pages by the rows that fit. */
++	HudLayoutRects r;
++
++	// 100% is the authored layout: no growth, seven rows
++	HudLayoutForScreenScaled( 1920, 1080, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, 1.0f, &r );
++	CHECK( r.growth == 1.0f );
++	CHECK_EQ( r.cameoRows, HUD_SIDEBAR_CAMEO_ROWS );
++	CHECK_EQ( r.cameos[ 0 ].width(), 92 );
++
++	// 180% on 1920x1080: the three-row cap binds (1080 / 760), cameos grow, rows drop to three
++	HudLayoutForScreenScaled( 1920, 1080, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, 1.8f, &r );
++	CHECK( r.growth > 1.41f && r.growth < 1.43f );
++	CHECK_EQ( r.cameoRows, 3 );
++	CHECK( r.cameos[ 0 ].width() > 92 );
++	CHECK_EQ( r.cameos[ 3 * HUD_SIDEBAR_CAMEO_COLUMNS ].width(), 0 );	// the fourth row has no room
++	CHECK( r.sidebar.width() > 320 && r.sidebar.width() * 100 <= 38 * r.area.width() );
++	CHECK( r.cameos[ 2 * HUD_SIDEBAR_CAMEO_COLUMNS ].hi.y <= r.arrowUp.lo.y );
++	CHECK_EQ( r.sidebar.hi.x, r.area.hi.x );
++	CHECK_EQ( r.strip.hi.x, r.sidebar.lo.x );
++
++	// the device case: 1640x720 at 180% grows to the three-row cap, cameos near 87x71
++	HudLayoutForScreenScaled( 1640, 720, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, 1.8f, &r );
++	CHECK( r.growth > 1.41f && r.growth < 1.43f );
++	CHECK_EQ( r.cameoRows, 3 );
++	CHECK( r.cameos[ 0 ].width() >= 85 && r.cameos[ 0 ].width() <= 89 );
++	CHECK( r.cameos[ 0 ].height() >= 69 && r.cameos[ 0 ].height() <= 73 );
++	CHECK( r.stripButtons[ 0 ].width() > 40 );	// 60 design at k 0.667 ungrown
++	CHECK( r.cameos[ 2 * HUD_SIDEBAR_CAMEO_COLUMNS ].hi.y <= r.arrowUp.lo.y );
++
++	// Classic ignores the interface size here: the bar grows through ControlBarBarGrowthFor
++	HudLayoutForScreenScaled( 1640, 720, HUD_LAYOUT_CLASSIC, HUD_WIDTH_FULL, 3.0f, &r );
++	CHECK( r.growth == 1.0f );
++
++	// at every screen and size the grown layout still tiles and no live cell overlaps another
++	static const Int screens[][ 2 ] =
++	{
++		{ 1920, 1080 }, { 1640, 720 }, { 1280, 720 }, { 2560, 1080 }, { 800, 600 }, { 3440, 1440 },
++	};
++	static const Real sizes[] = { 1.0f, 1.5f, 1.8f, 2.5f, 3.0f };
++	for( Int si = 0; si < (Int)( sizeof( screens ) / sizeof( screens[ 0 ] ) ); ++si )
++		for( Int ui = 0; ui < (Int)( sizeof( sizes ) / sizeof( sizes[ 0 ] ) ); ++ui )
++		{
++			HudLayoutForScreenScaled( screens[ si ][ 0 ], screens[ si ][ 1 ], HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, sizes[ ui ], &r );
++			CHECK( r.growth >= 1.0f );
++			CHECK( r.cameoRows >= 1 && r.cameoRows <= HUD_SIDEBAR_CAMEO_ROWS );
++			CHECK_EQ( hudRegionArea( r.play ) + hudRegionArea( r.sidebar ) + hudRegionArea( r.strip ), hudRegionArea( r.area ) );
++			for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; ++i )
++			{
++				if( i < r.cameoRows * HUD_SIDEBAR_CAMEO_COLUMNS )
++				{
++					CHECK( r.cameos[ i ].width() > 0 && r.cameos[ i ].height() > 0 );
++					CHECK( hudRegionInside( r.cameos[ i ], r.sidebar ) );
++					CHECK( r.cameos[ i ].hi.y <= r.arrowUp.lo.y );
++				}
++				else
++					CHECK_EQ( r.cameos[ i ].width(), 0 );
++			}
++		}
++}
++
+ TEST(hud_layout_rects_tile_the_screen)
+ {
+ 	/* The sidebar layout's rectangles (docs/plans/HUD-SIDEBAR-LAYOUT.md): the 1920x1080 design as drawn,
