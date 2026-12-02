@@ -1,0 +1,154 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index d72549c..3bbe686 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -3324,6 +3324,13 @@ bool SdlGpuFrame::Submit_Offscreen(SDL_GPUCommandBuffer * commands)
+ 	return true;
+ }
+ 
++SdlGpuFrame::DrawStats SdlGpuFrame::Take_Draw_Stats()
++{
++	DrawStats out = DrawStatsAccum;
++	DrawStatsAccum = DrawStats();
++	return out;
++}
++
+ void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int & flushes, double & acquire_ms,
+ 	double & offscreen_ms, unsigned int & not_visible, unsigned int & not_shown,
+ 	double & scene_ms, double & bloom_ms, double & composite_ms, double & present_ms)
+@@ -3624,6 +3631,8 @@ void SdlGpuFrame::Record_Bring_Down()
+ 
+ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+ {
++	++DrawStatsAccum.Frames; // c8 census: one Present call, one frame
++
+ 	Refresh_Water_Snapshots();
+ 	FrontCopyFresh = false;
+ 	// A frame that drew the scene and never finished it (a load screen is the known
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 129a3da..b617843 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -274,6 +274,15 @@ public:
+ 	void Take_Timing(double & flush_ms, double & fence_ms, unsigned int & flushes, double & acquire_ms,
+ 		double & offscreen_ms, unsigned int & not_visible, unsigned int & not_shown,
+ 		double & scene_ms, double & bloom_ms, double & composite_ms, double & present_ms);
++	/// Draw-call census (measurement round): emission-side counts since the
++	/// last Take_Draw_Stats -- what the CPU records per frame. These numbers
++	/// decide between the instancing and resolution levers.
++	struct DrawStats {
++		uint64_t Draws = 0, IndexedDraws = 0, Instances = 0, Vertices = 0;
++		uint64_t PipelineBinds = 0, SamplerBinds = 0, UniformPushes = 0, ClearRects = 0;
++		unsigned Frames = 0;
++	};
++	DrawStats Take_Draw_Stats();
+ 	/// Every windowed Present so far made to a window that was not visible, and with no drawable.
+ 	unsigned int Presents_Not_Visible() const { return NotVisibleTotal; }
+ 	unsigned int Presents_Not_Shown() const { return NotShownTotal; }
+@@ -508,6 +517,7 @@ private:
+ 	int TimingBucket;							///< the bucket the next serialized Submit charges
+ 	unsigned int Flushes;
+ 	double AcquireMs;		///< waiting in SDL_WaitAndAcquireGPUSwapchainTexture: the display's pacing, not work
++	DrawStats DrawStatsAccum;	///< c8 census accumulator, drained by Take_Draw_Stats
+ 	unsigned int NotVisible;		///< Presents to a hidden, occluded or minimised window since the last Take_Timing
+ 	unsigned int NotVisibleTotal;	///< and since the frame was made
+ 	unsigned int NotShown;			///< Presents with no drawable since the last Take_Timing
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index a360748..f650b9c 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -641,6 +641,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 				continue;
+ 			}
+ 			SDL_BindGPUGraphicsPipeline(pass, pipeline);
++			++DrawStatsAccum.PipelineBinds; ++DrawStatsAccum.ClearRects;
+ 			SDL_GPUViewport viewport = { 0.0f, 0.0f, (float)Targets[pass_target].Width, (float)Targets[pass_target].Height,
+ 				0.0f, 1.0f };
+ 			SDL_SetGPUViewport(pass, &viewport);
+@@ -654,6 +655,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			SDL_PushGPUVertexUniformData(commands, 0, values, sizeof(values));
+ 			SDL_PushGPUFragmentUniformData(commands, 0, values, 16);
+ 			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
++			DrawStatsAccum.UniformPushes += 2; ++DrawStatsAccum.Draws; DrawStatsAccum.Vertices += 3;
+ 			// Everything the draws set is the clear's now: the next draw binds it all again.
+ 			last = NULL;
+ 			pushed_vertex = pushed_water_vertex = pushed_pixel = 0xFFFFFFFFu;
+@@ -663,6 +665,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 		const SdlRecordedDraw & draw = Draws[Commands[i].Draw];
+ 		if (last == NULL || last->Pipeline != draw.Pipeline) {
+ 			SDL_BindGPUGraphicsPipeline(pass, draw.Pipeline);
++			++DrawStatsAccum.PipelineBinds;
+ 		}
+ 		if (last == NULL || memcmp(last->Viewport, draw.Viewport, sizeof(draw.Viewport)) != 0) {
+ 			SDL_GPUViewport viewport = { draw.Viewport[0], draw.Viewport[1], draw.Viewport[2], draw.Viewport[3],
+@@ -703,10 +706,11 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 				bindings[slot].sampler = draw.Samplers[slot];
+ 			}
+ 			SDL_BindGPUFragmentSamplers(pass, 0, bindings, draw.SamplerCount);
++			++DrawStatsAccum.SamplerBinds;
+ 		}
+ 		if(draw.VertexStorageCount && (last==nullptr || last->VertexStorageCount!=draw.VertexStorageCount ||
+ 			memcmp(last->VertexStorageBuffers,draw.VertexStorageBuffers,sizeof(draw.VertexStorageBuffers[0])*draw.VertexStorageCount)))
+-			SDL_BindGPUVertexStorageBuffers(pass,0,draw.VertexStorageBuffers,draw.VertexStorageCount);
++			SDL_BindGPUVertexStorageBuffers(pass,0,draw.VertexStorageBuffers,draw.VertexStorageCount); ++DrawStatsAccum.SamplerBinds;
+ 		if (draw.VertexSamplerCount > 0 && (last == NULL || last->VertexSamplerCount != draw.VertexSamplerCount
+ 			|| memcmp(last->VertexTextures, draw.VertexTextures, sizeof(draw.VertexTextures[0]) * draw.VertexSamplerCount) != 0
+ 			|| memcmp(last->VertexSamplers, draw.VertexSamplers, sizeof(draw.VertexSamplers[0]) * draw.VertexSamplerCount) != 0)) {
+@@ -716,25 +720,33 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 				bindings[slot].sampler = draw.VertexSamplers[slot];
+ 			}
+ 			SDL_BindGPUVertexSamplers(pass, 0, bindings, draw.VertexSamplerCount);
++			++DrawStatsAccum.SamplerBinds;
+ 		}
+ 		if (draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
+-			SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize);
++			SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize); ++DrawStatsAccum.UniformPushes;
+ 			pushed_vertex = draw.VertexConstants;
+ 		}
+ 		if (draw.VertexWaterConstantsSize != 0 && draw.VertexWaterConstants != pushed_water_vertex) {
+-			SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexWaterConstants], draw.VertexWaterConstantsSize);
++			SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexWaterConstants], draw.VertexWaterConstantsSize); ++DrawStatsAccum.UniformPushes;
+ 			pushed_water_vertex = draw.VertexWaterConstants;
+ 		}
+ 		if (draw.PixelConstantsSize != 0 && draw.PixelConstants != pushed_pixel) {
+-			SDL_PushGPUFragmentUniformData(commands, 0, &ConstantBytes[draw.PixelConstants], draw.PixelConstantsSize);
++			SDL_PushGPUFragmentUniformData(commands, 0, &ConstantBytes[draw.PixelConstants], draw.PixelConstantsSize); ++DrawStatsAccum.UniformPushes;
+ 			pushed_pixel = draw.PixelConstants;
+ 		}
+ 		for(unsigned block=0;block<SdlRecordedDraw::WATER_PIXEL_BLOCKS;++block) {
+ 			if(draw.PixelWaterConstantsSize[block]!=0 && draw.PixelWaterConstants[block]!=pushed_water_pixel[block]) {
+-				SDL_PushGPUFragmentUniformData(commands,block+1,&ConstantBytes[draw.PixelWaterConstants[block]],draw.PixelWaterConstantsSize[block]);
++				SDL_PushGPUFragmentUniformData(commands,block+1,&ConstantBytes[draw.PixelWaterConstants[block]],draw.PixelWaterConstantsSize[block]); ++DrawStatsAccum.UniformPushes;
+ 				pushed_water_pixel[block]=draw.PixelWaterConstants[block];
+ 			}
+ 		}
++		{
++			const uint64_t instances = draw.IndexSize != 0 ? 1 : (draw.InstanceCount ? draw.InstanceCount : 1);
++			++DrawStatsAccum.Draws;
++			if (draw.IndexSize != 0) ++DrawStatsAccum.IndexedDraws;
++			DrawStatsAccum.Instances += instances;
++			DrawStatsAccum.Vertices += (uint64_t)draw.Count * instances;
++		}
+ 		if (draw.IndexSize != 0) {
+ 			SDL_DrawGPUIndexedPrimitives(pass, draw.Count, 1, draw.First, draw.BaseVertex, 0);
+ 		}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+index 4f47d72..747817d 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+@@ -95,6 +95,15 @@ struct SdlPostProcess::Impl
+         }
+         std::fprintf(stderr, "[prof] post draws %u frames %u cpu-submit total %.2f ms (30 s window)\n",
+             ProfDraws, ProfFrames, total);
++        if (Owner) {
++            const SdlGpuFrame::DrawStats ds = Owner->Take_Draw_Stats();
++            if (ds.Frames) {
++                const double f = (double)ds.Frames;
++                std::fprintf(stderr, "[prof] scene draws/frame %.1f indexed %.1f instances %.1f vertices %.0f pipeline-binds %.1f sampler-binds %.1f uniform-pushes %.1f clear-rects %.1f (frames %u)\n",
++                    ds.Draws / f, ds.IndexedDraws / f, ds.Instances / f, ds.Vertices / f,
++                    ds.PipelineBinds / f, ds.SamplerBinds / f, ds.UniformPushes / f, ds.ClearRects / f, ds.Frames);
++            }
++        }
+         for (ProfStat &st : ProfStats) st = {};
+         ProfFrames = 0; ProfDraws = 0;
+     }
