@@ -534,23 +534,23 @@ public class RfxGameActivity extends SDLActivity {
         markGameMode();
     }
 
-    // Android game mode (ADPF, API 31+): tell the system this process
-    // is in gameplay so the performance hint and thermal policy treat
-    // it as a game. Crash-safe: any failure is logged and ignored.
+    // Android game mode (Game State API, API 33+): tell the system this
+    // process is in gameplay so performance hints and thermal policy
+    // treat it as a game. Crash-safe: any failure is logged and ignored.
     private void markGameMode() {
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
                 android.app.GameManager gm = (android.app.GameManager)
                     getSystemService(android.content.Context.GAME_SERVICE);
                 if (gm != null) {
                     gm.setGameState(new android.app.GameState(
-                        true, android.app.GameState.MODE_GAMEPLAY));
+                        false, android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
                     Log.i(TAG, "ADPF: game state set (gameplay)");
                     markGameStage("adpf-gameplay");
                 }
             }
-        } catch (Exception e) {
-            Log.w(TAG, "ADPF unavailable", e);
+        } catch (Throwable t) {
+            Log.w(TAG, "ADPF unavailable", t);
         }
     }
 
