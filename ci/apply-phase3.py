@@ -611,7 +611,7 @@ edit(SETUP, [
         if (mRfxLogShown != null) {
             android.widget.TextView lv = new android.widget.TextView(this);
             lv.setText(mRfxLogShown);
-            lv.setTextSize(11);
+            lv.setTextSize(13);
             lv.setTypeface(android.graphics.Typeface.MONOSPACE);
             lv.setTextIsSelectable(true);
             logs.addView(lv);
@@ -1167,9 +1167,9 @@ CREDIT_STRINGS = {
                + _NL + '• Reda Fayez (RedaF12) — testing, technical and community support'),
     'values-ar': ('المطوّر: لؤي خالد — نقل وتكييف Reforged إلى أندرويد'
                   + _NL + _NL + 'اعتمادات وشكر:'
-                  + _NL + '- olcayseygan — مطوّر مود Reforged الأصلي'
-                  + _NL + '- MYSOREZ — بورت الأندرويد الأساسي وواجهة التشغيل'
-                  + _NL + '- رضا فايز (RedaF12) — اختبار ودعم تقني ومجتمعي'),
+                  + _NL + '• olcayseygan — مطوّر مود Reforged الأصلي'
+                  + _NL + '• MYSOREZ — بورت الأندرويد الأساسي وواجهة التشغيل'
+                  + _NL + '• رضا فايز (RedaF12) — اختبار ودعم تقني ومجتمعي'),
 }
 credit_added = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
@@ -1376,6 +1376,8 @@ edit(SETUP, [
         // folder (absent on a first run).
         android.widget.ImageView heroIcon = new android.widget.ImageView(this);
         heroIcon.setImageResource(R.mipmap.ic_launcher_foreground);
+        heroIcon.setImportantForAccessibility(
+            android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         int heroSize = UiKit.dp(this, 66);
         LinearLayout.LayoutParams heroLp =
             new LinearLayout.LayoutParams(heroSize, heroSize);
@@ -1853,6 +1855,7 @@ edit(SETUP, [
         java.util.Map<String, String> ini = readKeyValueFile(optionsIniFile());
         String current = ini.get("StaticGameLOD");
         int checked = 1;
+        int idealIndex = -1;
         boolean custom = false;
         boolean explicit = false;
         if (current != null) {
@@ -1864,15 +1867,23 @@ edit(SETUP, [
             }
             custom = !explicit;
         }
-        if (!explicit && !custom) {
-            String ideal = ini.get("IdealStaticGameLOD");
-            if (ideal != null) {
-                for (int i = 0; i < GFX_PRESET_KEYS.length; i++) {
-                    if (GFX_PRESET_KEYS[i].equalsIgnoreCase(ideal.trim())) {
-                        checked = i;
-                    }
+        // v1.31.1 (unslop review): the highlighted segment must say
+        // what is true. Without an explicit pick the engine's own
+        // auto choice (IdealStaticGameLOD) is what runs, so that
+        // segment is highlighted AND named as auto below; before the
+        // first launch there is no ideal yet and Medium is the
+        // engine's starting level. A Custom state highlights the
+        // nearest preset (the ideal) and says so.
+        String ideal = ini.get("IdealStaticGameLOD");
+        if (ideal != null) {
+            for (int i = 0; i < GFX_PRESET_KEYS.length; i++) {
+                if (GFX_PRESET_KEYS[i].equalsIgnoreCase(ideal.trim())) {
+                    idealIndex = i;
                 }
             }
+        }
+        if (!explicit && idealIndex >= 0) {
+            checked = idealIndex;
         }
         CharSequence[] labels = new CharSequence[] {
             getString(R.string.setup_gfx_low),
@@ -1884,6 +1895,10 @@ edit(SETUP, [
             writeGfxPreset(GFX_PRESET_KEYS[index]));
         if (custom) {
             UiKit.helpText(content, getString(R.string.setup_gfx_custom_note));
+        } else if (!explicit) {
+            UiKit.helpText(content, idealIndex >= 0
+                ? getString(R.string.setup_gfx_auto_note, labels[idealIndex])
+                : getString(R.string.setup_gfx_auto_first));
         }
         // v1.30 (committee Q5): honest read-back. The engine's
         // ClassicGraphics defaults ON when the key is absent, and
@@ -1981,6 +1996,12 @@ edit(SETUP, [
         final java.io.File marker = userDir == null ? null
             : new java.io.File(userDir, "logging_off");
         logging.setChecked(marker == null || !marker.isFile());
+        if (marker == null) {
+            // No app folder to write the marker into: the switch must not flip
+            // and pretend (1.31.1 unslop review).
+            logging.setEnabled(false);
+            UiKit.helpText(content, getString(R.string.setup_logging_unavailable));
+        }
         logging.setOnCheckedChangeListener((button, checked) -> {
             if (marker == null) {
                 return;
@@ -2008,7 +2029,22 @@ edit(SETUP, [
             getString(R.string.setup_trouble_title), true);
         UiKit.supporting(card, getString(R.string.setup_trouble_steps));
         UiKit.listRow(card, R.drawable.ic_gzh_globe,
-            getString(R.string.setup_lan_row), lanInfoLine(), null);
+            getString(R.string.setup_lan_row), lanInfoLine(), () -> {
+                String address = lanAddress();
+                if (address == null) {
+                    android.widget.Toast.makeText(this,
+                        R.string.setup_lan_none, android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                android.content.ClipboardManager clip = (android.content.ClipboardManager)
+                    getSystemService(CLIPBOARD_SERVICE);
+                if (clip != null) {
+                    clip.setPrimaryClip(android.content.ClipData.newPlainText("lan", address));
+                }
+                android.widget.Toast.makeText(this,
+                    getString(R.string.setup_lan_copied, address),
+                    android.widget.Toast.LENGTH_LONG).show();
+            });
     }
 
     private String lanInfoLine() {
@@ -2025,32 +2061,38 @@ edit(SETUP, [
             if (caps != null) {
                 if (caps.hasTransport(
                         android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
-                    transport = "Wi-Fi";
+                    transport = getString(R.string.setup_lan_wifi);
                 } else if (caps.hasTransport(
                         android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                    transport = "Mobile";
+                    transport = getString(R.string.setup_lan_mobile);
                 } else if (caps.hasTransport(
                         android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) {
-                    transport = "Ethernet";
+                    transport = getString(R.string.setup_lan_ethernet);
                 }
             }
+            address = lanAddress();
+        } catch (Exception ignored) {}
+        return address == null ? transport
+            : transport + " - " + address;
+    }
+
+    private String lanAddress() {
+        try {
             java.util.Enumeration<java.net.NetworkInterface> ifs =
                 java.net.NetworkInterface.getNetworkInterfaces();
-            while (ifs != null && ifs.hasMoreElements() && address == null) {
+            while (ifs != null && ifs.hasMoreElements()) {
                 java.util.Enumeration<java.net.InetAddress> addrs =
                     ifs.nextElement().getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     java.net.InetAddress a = addrs.nextElement();
                     if (!a.isLoopbackAddress()
                             && a instanceof java.net.Inet4Address) {
-                        address = a.getHostAddress();
-                        break;
+                        return a.getHostAddress();
                     }
                 }
             }
         } catch (Exception ignored) {}
-        return address == null ? transport
-            : transport + " - " + address;
+        return null;
     }
 
     private int tabTitle(int tab) {'''),
@@ -2063,7 +2105,9 @@ PRODUCT_STRINGS_EN = [
     ('setup_gfx_medium', 'Medium'),
     ('setup_gfx_high', 'Strong'),
     ('setup_gfx_ultra', 'Ultra'),
-    ('setup_gfx_custom_note', 'Custom -- fine-tuned in the game\u2019s own options. Picking a level here replaces it.'),
+    ('setup_gfx_custom_note', 'Custom -- fine-tuned in the game\u2019s own options. The highlighted level is only the nearest preset; picking a level here replaces your fine-tuning.'),
+    ('setup_gfx_auto_note', 'Auto -- the game currently uses %1$s for your phone. Tap a level to fix it.'),
+    ('setup_gfx_auto_first', 'Auto -- the game picks a level on first launch; Medium until then. Tap a level to fix it.'),
     ('setup_gfx_preset_help', 'One choice for the whole picture -- textures, shadows, particles and effects -- set here so you never have to open the game\u2019s options. Applies from the next launch. Until you pick, the game chooses for your phone.'),
     ('setup_gfx_classic_on', 'Classic graphics are on -- post-processing effects are off.'),
     ('setup_card_logs', 'Logs'),
@@ -2074,6 +2118,14 @@ PRODUCT_STRINGS_EN = [
     ('setup_trouble_title', 'Install & troubleshooting'),
     ('setup_trouble_steps', '1. Copy the whole Zero Hour folder from a PC (about 2-3 GB, with its Data folder inside) onto this phone, for example into Download.\\n2. On Home, tap Select Game Folder and pick that folder.\\n3. If the game will not start, open the run log below and share it.'),
     ('setup_lan_row', 'Local network'),
+    ('setup_lan_wifi', 'Wi-Fi'),
+    ('setup_lan_mobile', 'Mobile data'),
+    ('setup_lan_ethernet', 'Ethernet'),
+    ('setup_lan_copied', 'Local address copied: %1$s'),
+    ('setup_lan_none', 'No local address on this network'),
+    ('setup_logging_unavailable', 'The app folder is not available right now, so this switch cannot change anything.'),
+    ('setup_update_open_failed', 'Could not open a browser. The download page is: %1$s'),
+    ('setup_hd_cancelled', 'Cancelled -- the partial download is kept and resumes next time'),
     ('setup_update_available', 'Update available: %1$s'),
     ('setup_update_open', 'Open the download page'),
     ('setup_bar_cap_label', 'Control bar height limit'),
@@ -2085,7 +2137,7 @@ PRODUCT_STRINGS_EN = [
     ('setup_render_scale_85', '85%'),
     ('setup_render_scale_75', '75%'),
     ('setup_render_scale_50', '50%'),
-    ('setup_interface_scale_note', 'The control bar grows as one whole piece, star button included, until its panels meet (about 1.25x on wide phones); menus grow to their own limits and the match lobby keeps its authored size.'),
+    ('setup_interface_scale_note', 'The control bar grows as one whole piece, star button included, until its panels meet (about 1.25x on wide phones); menus grow to their own limits and the match lobby keeps its authored size. Size, bar limit and render scale apply from the next launch.'),
 ]
 PRODUCT_STRINGS_AR = [
     ('setup_card_gfx_preset', 'الرسومات'),
@@ -2093,7 +2145,9 @@ PRODUCT_STRINGS_AR = [
     ('setup_gfx_medium', 'متوسط'),
     ('setup_gfx_high', 'قوي'),
     ('setup_gfx_ultra', 'خارق'),
-    ('setup_gfx_custom_note', 'مخصص -- مضبوط بدقة من إعدادات اللعبة نفسها. اختيار مستوى من هنا يستبدله.'),
+    ('setup_gfx_custom_note', 'مخصص -- مضبوط بدقة من إعدادات اللعبة نفسها. المستوى المظلَّل هو أقرب إعداد جاهز فقط؛ واختيار مستوى من هنا يستبدل ضبطك الدقيق.'),
+    ('setup_gfx_auto_note', 'تلقائي -- اللعبة تستخدم حاليًا %1$s لهاتفك. اضغط مستوى لتثبيته.'),
+    ('setup_gfx_auto_first', 'تلقائي -- اللعبة تختار مستوى عند أول تشغيل؛ والمتوسط حتى ذلك الحين. اضغط مستوى لتثبيته.'),
     ('setup_gfx_preset_help', 'خيار واحد للصورة كلها -- الخامات والظلال والجسيمات والمؤثرات -- اضبطه هنا حتى لا تحتاج فتح إعدادات اللعبة أبدًا. يسري من التشغيل القادم. وحتى تختار، اللعبة تختار ما يناسب هاتفك.'),
     ('setup_gfx_classic_on', 'الرسومات الكلاسيكية مفعّلة -- مؤثرات ما بعد المعالجة متوقفة'),
     ('setup_card_logs', 'السجل'),
@@ -2104,6 +2158,14 @@ PRODUCT_STRINGS_AR = [
     ('setup_trouble_title', 'التثبيت وحل المشاكل'),
     ('setup_trouble_steps', '1. انسخ مجلد Zero Hour كاملًا من كمبيوتر (نحو 2-3 غيغابايت، وبداخله مجلد Data) إلى هذا الهاتف، مثلًا داخل التنزيلات.\\n2. من الرئيسية، اضغط «اختيار مجلد اللعبة» واختر ذلك المجلد.\\n3. إذا لم تعمل اللعبة، افتح سجل التشغيل بالأسفل وشاركه.'),
     ('setup_lan_row', 'الشبكة المحلية'),
+    ('setup_lan_wifi', 'واي فاي'),
+    ('setup_lan_mobile', 'بيانات الهاتف'),
+    ('setup_lan_ethernet', 'إيثرنت'),
+    ('setup_lan_copied', 'نُسخ العنوان المحلي: %1$s'),
+    ('setup_lan_none', 'لا يوجد عنوان محلي على هذه الشبكة'),
+    ('setup_logging_unavailable', 'مجلد التطبيق غير متاح الآن، لذا لا يستطيع هذا المفتاح تغيير أي شيء.'),
+    ('setup_update_open_failed', 'تعذّر فتح المتصفح. صفحة التنزيل هي: %1$s'),
+    ('setup_hd_cancelled', 'أُلغي -- التنزيل الجزئي محفوظ ويُستأنف في المرة القادمة'),
     ('setup_update_available', 'يوجد تحديث: %1$s'),
     ('setup_update_open', 'فتح صفحة التنزيل'),
     ('setup_bar_cap_label', 'حدّ ارتفاع شريط التحكم'),
@@ -2114,7 +2176,8 @@ PRODUCT_STRINGS_AR = [
     ('setup_render_scale_full', 'كاملة 100٪'),
     ('setup_render_scale_85', '85٪'),
     ('setup_render_scale_75', '75٪'),
-    ('setup_interface_scale_note', 'شريط التحكم يكبر قطعة واحدة كاملة، وزر النجوم معه، حتى تلتقي أجزاؤه (نحو 1.25 ضعف على الشاشات العريضة)؛ القوائم تكبر حتى حدودها وقاعة المباراة تبقى بحجمها الأصلي'),
+    ('setup_render_scale_50', '50٪'),
+    ('setup_interface_scale_note', 'شريط التحكم يكبر قطعة واحدة كاملة، وزر النجوم معه، حتى تلتقي أجزاؤه (نحو 1.25 ضعف على الشاشات العريضة)؛ القوائم تكبر حتى حدودها وقاعة المباراة تبقى بحجمها الأصلي. الحجم وحدّ الشريط ودقة العرض تسري من التشغيل القادم.'),
 ]
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
@@ -2266,7 +2329,12 @@ edit(SETUP, [
                         android.content.Intent.ACTION_VIEW,
                         android.net.Uri.parse("https://github.com/louay0khaled/"
                             + "zero-hour-reforged-android-mod/releases/latest")));
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    android.widget.Toast.makeText(this,
+                        getString(R.string.setup_update_open_failed,
+                            "https://github.com/louay0khaled/zero-hour-reforged-android-mod/releases/latest"),
+                        android.widget.Toast.LENGTH_LONG).show();
+                }
             });
         UiKit.button(banner, UiKit.BTN_OUTLINE, R.drawable.ic_gzh_check,
             getString(R.string.setup_update_later), () -> {
@@ -2448,6 +2516,10 @@ edit(SETUP, [
                 saveGamePath(path);
                 Toast.makeText(this, getString(R.string.setup_home_autofound, path),
                     Toast.LENGTH_LONG).show();
+            } else if (candidates.size() > 1) {
+                Toast.makeText(this,
+                    getString(R.string.setup_folder_found_many, candidates.size()),
+                    Toast.LENGTH_LONG).show();
             }
         } catch (Exception ignored) {}
     }
@@ -2458,9 +2530,11 @@ edit(SETUP, [
 # ---------------- 13s) the auto-scan string ---------------------------
 AUTOFIND_STRINGS_EN = [
     ('setup_home_autofound', 'Found your game in %1$s -- ready to play'),
+    ('setup_folder_found_many', 'Found %1$d game folders -- pick yours with Select Game Folder'),
 ]
 AUTOFIND_STRINGS_AR = [
     ('setup_home_autofound', 'لقينا لعبتك في %1$s -- جاهزة للعب'),
+    ('setup_folder_found_many', 'لقينا %1$d مجلدات لعبة -- اختر مجلدك من «اختيار مجلد اللعبة»'),
 ]
 count = 0
 for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
@@ -3181,7 +3255,10 @@ edit(SETUP, [
             .setTitle(packProgressRes(g))
             .setView(box)
             .setNegativeButton(R.string.common_cancel, (d, w) -> mHdCancel = true)
-            .setCancelable(false)
+            // Back cancels too (1.31.1 unslop review): a 7.5 GB download must not
+            // trap the system Back key, and cancelling says the partial is kept.
+            .setCancelable(true)
+            .setOnCancelListener(d -> mHdCancel = true)
             .show();
         new Thread(() -> {
             String error = null;
@@ -3192,7 +3269,9 @@ edit(SETUP, [
                             ? (int) (done * 100 / total) : 0;
                         runOnUiThread(() -> {
                             if (mHdBar != null) mHdBar.setProgress(pct);
-                            if (mHdPct != null) mHdPct.setText(pct + "%");
+                            if (mHdPct != null) mHdPct.setText(pct + "%  "
+                                + String.format(java.util.Locale.US, "%.1f / %.1f GB",
+                                    done / 1.0e9, total / 1.0e9));
                         });
                     }
                     @Override public boolean isCancelled() {
@@ -3220,7 +3299,8 @@ edit(SETUP, [
             android.widget.Toast.makeText(this,
                 packDoneRes(g), android.widget.Toast.LENGTH_LONG).show();
         } else if ("cancelled".equals(error)) {
-            // Silent: the partial files stay and the next run resumes.
+            android.widget.Toast.makeText(this,
+                R.string.setup_hd_cancelled, android.widget.Toast.LENGTH_LONG).show();
         } else if ("space".equals(error)) {
             android.widget.Toast.makeText(this,
                 R.string.setup_hd_no_space, android.widget.Toast.LENGTH_LONG).show();

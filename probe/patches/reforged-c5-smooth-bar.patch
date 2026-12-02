@@ -65,17 +65,58 @@ index 42baae5..ec99add 100644
  	* over CONTROL_BAR_HUD_PERCENT, so they are what they were at 1920x1080 at every resolution. */
  extern Real ControlBarHudPageScale( void );
 diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
-index 2b69cb7..7b306ec 100644
+index 2b69cb7..b190493 100644
 --- a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
 +++ b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
-@@ -88,6 +88,7 @@ public:
+@@ -88,6 +88,14 @@ public:
  	virtual void setHeight( UnsignedInt height );									///< Sets the height of the display
  	virtual UnsignedInt getWidth( void ) { return m_width; }			///< Returns the width of the display
  	virtual UnsignedInt getHeight( void ) { return m_height; }		///< Returns the height of the display
 +	virtual Int getRefreshRateHz( void ) { return 60; }				///< The panel's refresh in Hz; a device that cannot say answers 60
++	virtual void getSafeAreaFractions( Real *left, Real *top, Real *right, Real *bottom )
++	{
++		if( left ) *left = 0.0f;
++		if( top ) *top = 0.0f;
++		if( right ) *right = 0.0f;
++		if( bottom ) *bottom = 0.0f;
++	}	///< The display cutout/gesture insets as screen fractions; a device that cannot say answers 0
  	virtual void setBitDepth( UnsignedInt bitDepth ) { m_bitDepth = bitDepth; }
  	virtual UnsignedInt getBitDepth( void ) { return m_bitDepth; }
  	virtual void setWindowed( Bool windowed ) { m_windowed = windowed; }  ///< set windowd/fullscreen flag
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/GXUiScale.h b/GeneralsMD/Code/GameEngine/Include/GameClient/GXUiScale.h
+index 1c86041..eb088ac 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/GXUiScale.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/GXUiScale.h
+@@ -63,7 +63,12 @@ namespace GXUiScale
+ 	void setControlBarLeftEdge( Real leftEdge );
+ 
+ 	// winCreateFromScript: the layout about to be parsed, and its text, to find what to scale.
+-	void beginLayout( const char *layoutFile, const char *text, Int length );
++	// The placement the loader gives the layout (FIT with its anchor, or STRETCH; a shell
++	// screen authored wider than 4:3 fits too) rides along: the fit is computed in screen
++	// fractions, so a fitted dialog grows into the wide screen's real room instead of the
++	// 4:3 design box's.
++	void beginLayout( const char *layoutFile, const char *text, Int length,
++		Bool fitPlacement, Bool shellScreen, Real anchorX, Real anchorY );
+ 	void endLayout();
+ 	// parseScreenRect / parseFont: the next window of the layout being parsed.
+ 	void mapNextWindowRect( Int *loX, Int *loY, Int *hiX, Int *hiY );
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h b/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
+index 6e754d1..7ea7478 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
+@@ -114,5 +114,11 @@ inline GameFont *FontLibrary::nextFont( GameFont *font )
+ // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
+ extern FontLibrary *TheFontLibrary;  ///< font library external
+ 
++/// The owner's text-size multiplier (GX_FONT_ADJ, 1.0 at the shipped default),
++/// the same factor getFont applies. GXUiScale::scaleFontSize and parseFont's
++/// bar-owned path apply it themselves, capped, because getFont is suppressed
++/// there -- without this the launcher's text slider never reached .wnd text.
++Real FontLibraryTextScale( void );
++
+ #endif // __GAMEFONT_H_
+ 
 diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
 index dc3acf0..812ee78 100644
 --- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
@@ -336,18 +377,21 @@ index eff8a85..352a7de 100644
  
  //-------------------------------------------------------------------------------------------------
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
-index 4764fb0..658a676 100644
+index 4764fb0..788f86a 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
-@@ -22,6 +22,7 @@
+@@ -22,7 +22,10 @@
  #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
  
  #include "GameClient/GXUiScale.h"
 +#include "GameClient/ControlBar.h"
  #include "GameClient/Display.h"
++#include "GameClient/GameFont.h"
++#include "GameClient/GlobalLanguage.h"
  #include "Common/FileSystem.h"
  #include "Common/file.h"
-@@ -89,7 +90,7 @@ namespace
+ 
+@@ -89,7 +92,7 @@ namespace
  	const Rule kRules[] =
  	{
  		// In game.
@@ -356,7 +400,196 @@ index 4764fb0..658a676 100644
  		// This port's control group row (Window\\GroupPanel.wnd) rides on the control bar.
  		{ "GroupPanel.wnd",                 1.0f, 1.0f, FALSE, { nullptr }, "ControlBar.wnd" },
  		{ "ControlBarPopupDescription.wnd", 1.0f, 1.0f, TRUE, { nullptr } },
-@@ -464,10 +465,28 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+@@ -105,8 +108,13 @@ namespace
+ 		{ "QuitMessageBox.wnd",             1.0f, 1.0f, TRUE, { nullptr } },
+ 		{ "QuitNoSave.wnd",                 1.0f, 1.0f, TRUE, { nullptr } },
+ 		{ "PopupSaveLoad.wnd",              1.0f, 1.0f, TRUE, { nullptr } },
++		{ "InGamePopupMessage.wnd",         1.0f, 1.0f, TRUE, { nullptr } },
+ 		// Shell and both.
+ 		{ "OptionsMenu.wnd",                1.0f, 1.0f, TRUE, { nullptr } },
++		// The live options screen (Shell::optionsLayoutFile): the rule above names the
++		// GameSpy popup's file, so until 1.31.1 the real options screen never grew.
++		{ "OptionsMenuClassic.wnd",         1.0f, 1.0f, TRUE, { nullptr } },
++		{ "SaveLoad.wnd",                   1.0f, 1.0f, TRUE, { nullptr } },
+ 		// The skirmish / LAN lobbies carry NO rule (committee 2026-11-22): they return to
+ 		// their authored geometry at every interface size; enlarging their 31px seat rows
+ 		// needs a row-redistribution redesign, a separate round.
+@@ -166,10 +174,12 @@ namespace
+ 		std::vector<Real> offset; // decision 3, per window: old centre x, y, new centre x, y, scale (fractions of the screen)
+ 		Int next;
+ 		GXUiScale::Transform transform;
+-		// GeneralsX @tweak Android port 19/10/2026 Fonts of a layout the rules do not scale, grown with
+-		// the screen's resolution (the Extras popup's 12-point Arial was tiny at 2510x1156; realkot
+-		// scales it the same way). 1 for every other layout.
+-		Real resolutionFontK;
++		// The loader's placement for this layout (beginLayout): FIT with its anchor, or
++		// STRETCH. The fit below is computed in screen fractions, so the placement has
++		// to be known before the content box is measured.
++		Bool fitPlacement;
++		Bool shellScreen;
++		Real anchorX, anchorY;
+ 	};
+ 
+ 	const GXUiScale::Transform kIdentity = { FALSE, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f };
+@@ -177,8 +187,9 @@ namespace
+ 	std::vector<Parsing> s_parsing;
+ 
+ 	// The axis transform for content [lo, hi] of an axis `size` long: scale k around the edge the
+-	// content sits on (or its centre), then shift it back inside [0, size].
+-	void axisTransform( Real lo, Real hi, Real size, Real k, Real margin, Bool strict, Real *outK, Real *outAdd )
++	// content sits on (or its centre), then shift it back inside [0, size]. The margins are per
++	// edge: a display cutout eats one side, not both.
++	void axisTransform( Real lo, Real hi, Real size, Real k, Real marginLo, Real marginHi, Bool strict, Real *outK, Real *outAdd )
+ 	{
+ 		const Real gapLo = lo;
+ 		const Real gapHi = size - hi;
+@@ -191,8 +202,8 @@ namespace
+ 		const Real newLo = lo * k + add;
+ 		const Real newHi = hi * k + add;
+ 		// Edges already outside the margin before scaling are allowed to stay where they were.
+-		const Real minLo = strict ? margin * size : fminf( margin * size, lo );
+-		const Real maxHi = strict ? size - margin * size : fmaxf( size - margin * size, hi );
++		const Real minLo = strict ? marginLo * size : fminf( marginLo * size, lo );
++		const Real maxHi = strict ? size - marginHi * size : fmaxf( size - marginHi * size, hi );
+ 		if( newLo < minLo )
+ 			add += minLo - newLo;
+ 		else if( newHi > maxHi )
+@@ -271,7 +282,7 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 	if( rule && k > 1.0f && text && length > 0 && TheDisplay )
+ 	{
+ 		// The layout's windows in file order: rectangle (creation coordinates), name, depth.
+-		struct Win { Real lo[ 2 ], hi[ 2 ], res[ 2 ]; std::string name; Int depth; Bool hasRect; };
++		struct Win { Real lo[ 2 ], hi[ 2 ], res[ 2 ]; Real flo[ 2 ], fhi[ 2 ]; std::string name; Int depth; Bool hasRect; };
+ 		std::vector<Win> wins;
+ 		Int depth = 0;
+ 		const char *end = text + length;
+@@ -330,6 +341,48 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 			}
+ 		}
+ 
++		// Screen fractions: where the loader's placement actually puts each window.
++		// The fit used to be computed in design fractions and applied to placed screen
++		// coordinates, so a fitted dialog on a wide phone stopped at ~59% of the width
++		// where the math intended ~96% of the design width -- the wide screen's room
++		// was never spent. Placement mirrors parseScreenRect: FIT (or a shell screen
++		// authored wider than 4:3) takes the smaller axis scale at the layout's anchor;
++		// STRETCH takes each axis whole, which leaves design fractions untouched.
++		Real resX = 800.0f, resY = 600.0f;
++		for( size_t i = 0; i < wins.size(); ++i )
++			if( wins[ i ].hasRect )
++			{
++				resX = wins[ i ].res[ 0 ];
++				resY = wins[ i ].res[ 1 ];
++				break;
++			}
++		const Real dispW = (Real)TheDisplay->getWidth();
++		const Real dispH = (Real)TheDisplay->getHeight();
++		const Bool wideShellScreen = p.shellScreen && resX * 3.0f > resY * 4.0f;
++		const Bool fit = p.fitPlacement || wideShellScreen;
++		Real placedScaleFrac[ 2 ] = { 1.0f, 1.0f };
++		Real placedOffFrac[ 2 ] = { 0.0f, 0.0f };
++		Real winScale[ 2 ] = { dispW / resX, dispH / resY };
++		if( fit )
++		{
++			const Real s = fminf( winScale[ 0 ], winScale[ 1 ] );
++			winScale[ 0 ] = winScale[ 1 ] = s;
++			placedScaleFrac[ 0 ] = resX * s / dispW;
++			placedScaleFrac[ 1 ] = resY * s / dispH;
++			placedOffFrac[ 0 ] = ( dispW - resX * s ) * p.anchorX / dispW;
++			placedOffFrac[ 1 ] = ( dispH - resY * s ) * p.anchorY / dispH;
++		}
++		for( size_t i = 0; i < wins.size(); ++i )
++		{
++			Win &w = wins[ i ];
++			if( !w.hasRect )
++				continue;
++			w.flo[ 0 ] = w.lo[ 0 ] / w.res[ 0 ] * placedScaleFrac[ 0 ] + placedOffFrac[ 0 ];
++			w.fhi[ 0 ] = w.hi[ 0 ] / w.res[ 0 ] * placedScaleFrac[ 0 ] + placedOffFrac[ 0 ];
++			w.flo[ 1 ] = w.lo[ 1 ] / w.res[ 1 ] * placedScaleFrac[ 1 ] + placedOffFrac[ 1 ];
++			w.fhi[ 1 ] = w.hi[ 1 ] / w.res[ 1 ] * placedScaleFrac[ 1 ] + placedOffFrac[ 1 ];
++		}
++
+ 		// What scales: everything but full-screen containers and the rule's exclusions (with
+ 		// whatever they contain). The content box is what scales, normalized to the screen.
+ 		// One decision per window that has a rectangle: parseScreenRect is called once for each of
+@@ -340,6 +393,10 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 		Int growMarker = -1;
+ 		Real growRect[ 4 ] = { 0, 0, 0, 0 };
+ 		std::vector<MoveAway> moveAway;
++		// Excluded windows that are buttons: excluded from the layout transform so they
++		// keep their place, but a tappable that stands still while everything around it
++		// grows ends up the smallest target on the screen -- these grow in place instead.
++		std::vector<size_t> growInPlace;
+ 		// Windows inside an excluded one follow it if it moves: decision of index `inherit[ i ]`.
+ 		std::vector<Int> inherit;
+ 		Int excludedIndex = -1;
+@@ -391,23 +448,31 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 				if( rule->growMarkerName && w.name == rule->growMarkerName )
+ 				{
+ 					growMarker = (Int)p.scaled.size();
+-					growRect[ 0 ] = w.lo[ 0 ] / w.res[ 0 ]; growRect[ 1 ] = w.lo[ 1 ] / w.res[ 1 ];
+-					growRect[ 2 ] = w.hi[ 0 ] / w.res[ 0 ]; growRect[ 3 ] = w.hi[ 1 ] / w.res[ 1 ];
++					growRect[ 0 ] = w.flo[ 0 ]; growRect[ 1 ] = w.flo[ 1 ];
++					growRect[ 2 ] = w.fhi[ 0 ]; growRect[ 3 ] = w.fhi[ 1 ];
+ 				}
+ 				if( rule->moveAwayPrefix && w.name.compare( 0, strlen( rule->moveAwayPrefix ), rule->moveAwayPrefix ) == 0 )
+ 				{
+-					MoveAway m = { p.scaled.size(), { w.lo[ 0 ] / w.res[ 0 ], w.lo[ 1 ] / w.res[ 1 ], w.hi[ 0 ] / w.res[ 0 ], w.hi[ 1 ] / w.res[ 1 ] },
++					MoveAway m = { p.scaled.size(), { w.flo[ 0 ], w.flo[ 1 ], w.fhi[ 0 ], w.fhi[ 1 ] },
+ 						factionGroup( w.name ), factionGroup( w.name ) == w.name };
+ 					moveAway.push_back( m );
+ 				}
++				if( w.name.compare( 0, 6, "Button" ) == 0 )
++					growInPlace.push_back( p.scaled.size() );
+ 				inherit.push_back( -1 );
+ 				p.scaled.push_back( 0 );
+ 				continue;
+ 			}
+ 			inherit.push_back( -1 );
+-			const Real fx0 = w.lo[ 0 ] / w.res[ 0 ], fx1 = w.hi[ 0 ] / w.res[ 0 ];
+-			const Real fy0 = w.lo[ 1 ] / w.res[ 1 ], fy1 = w.hi[ 1 ] / w.res[ 1 ];
+-			if( fx1 - fx0 >= 0.95f && fy1 - fy0 >= 0.95f )
++			const Real fx0 = w.flo[ 0 ], fx1 = w.fhi[ 0 ];
++			const Real fy0 = w.flo[ 1 ], fy1 = w.fhi[ 1 ];
++			// A full-screen container keeps its place: judged in design fractions,
++			// where the veil behind a fitted panel still spans the whole layout
++			// (in screen fractions it spans only the placed 4:3 area, and the
++			// loader stretches it to the display itself).
++			const Real dx0 = w.lo[ 0 ] / w.res[ 0 ], dx1 = w.hi[ 0 ] / w.res[ 0 ];
++			const Real dy0 = w.lo[ 1 ] / w.res[ 1 ], dy1 = w.hi[ 1 ] / w.res[ 1 ];
++			if( dx1 - dx0 >= 0.95f && dy1 - dy0 >= 0.95f )
+ 			{
+ 				p.scaled.push_back( 0 );
+ 				continue;
+@@ -434,8 +499,14 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 			// already touches it.
+ 			const Bool strict = rule->margin > 0.0f;
+ 			// A strict margin is the rule's own at the top and bottom; the frame's sides are
+-			// thinner, 3% (6% moved the main menu visibly left of where it sits).
++			// thinner, 3% (6% moved the main menu visibly left of where it sits). Each edge
++			// also keeps the display's safe area: a punch-hole camera eats one side, and
++			// grown content must not slide under it (1.31.1 unslop review).
+ 			const Real marginAxis[ 2 ] = { strict ? fminf( rule->margin, 0.03f ) : 0.02f, strict ? rule->margin : 0.02f };
++			Real safe[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
++			TheDisplay->getSafeAreaFractions( &safe[ 0 ], &safe[ 1 ], &safe[ 2 ], &safe[ 3 ] );
++			const Real marginLo[ 2 ] = { fmaxf( marginAxis[ 0 ], safe[ 0 ] ), fmaxf( marginAxis[ 1 ], safe[ 1 ] ) };
++			const Real marginHi[ 2 ] = { fmaxf( marginAxis[ 0 ], safe[ 2 ] ), fmaxf( marginAxis[ 1 ], safe[ 3 ] ) };
+ 			Real axisK[ 2 ], axisAdd[ 2 ], fit[ 2 ];
+ 			for( Int a = 0; a < 2; ++a )
+ 			{
+@@ -444,9 +515,8 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 				const Real extent = fmaxf( box[ a ][ 1 ] - box[ a ][ 0 ], 0.001f );
+ 				// The margin only on sides the content does not already touch (the control bar sits
+ 				// on the bottom edge and keeps its full height cap).
+-				const Real margin = marginAxis[ a ];
+-				const Real room = strict ? 1.0f - 2.0f * margin
+-					: fmaxf( box[ a ][ 1 ], 1.0f - margin ) - fminf( box[ a ][ 0 ], margin );
++				const Real room = strict ? 1.0f - marginLo[ a ] - marginHi[ a ]
++					: fmaxf( box[ a ][ 1 ], 1.0f - marginHi[ a ] ) - fminf( box[ a ][ 0 ], marginLo[ a ] );
+ 				fit[ a ] = fmaxf( 1.0f, fminf( k, fminf( maxFrac[ a ], room ) / extent ) );
+ 			}
+ 			// Resting on another layout: the bottom edge goes where that layout puts it, and the
+@@ -464,10 +534,28 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
  				if( !rule->wrapSlotPrefix )
  					fit[ 1 ] = fmaxf( 1.0f, fminf( fit[ 1 ], restBottom / extent ) );
  			}
@@ -375,7 +608,8 @@ index 4764fb0..658a676 100644
  			if( rule->uniform )
  				fit[ 0 ] = fit[ 1 ] = fminf( fit[ 0 ], fit[ 1 ] );
  			for( Int a = 0; a < 2; ++a )
- 				axisTransform( box[ a ][ 0 ], box[ a ][ 1 ], 1.0f, fit[ a ], marginAxis[ a ], strict, &axisK[ a ], &axisAdd[ a ] );
+-				axisTransform( box[ a ][ 0 ], box[ a ][ 1 ], 1.0f, fit[ a ], marginAxis[ a ], strict, &axisK[ a ], &axisAdd[ a ] );
++				axisTransform( box[ a ][ 0 ], box[ a ][ 1 ], 1.0f, fit[ a ], marginLo[ a ], marginHi[ a ], strict, &axisK[ a ], &axisAdd[ a ] );
 +			if( isControlBar )
 +				// The bar's three pieces anchor left, centre and right, so no single
 +				// affine X is the placed bar; the transform's X is the centred growth
@@ -385,7 +619,137 @@ index 4764fb0..658a676 100644
  			if( restBottom >= 0.0f )
  			{
  				// No clamp at the top: clamping there undid the whole shift for the power bar (its frame
-@@ -815,6 +834,11 @@ void setControlBarLeftEdge( Real leftEdge )
+@@ -495,18 +583,34 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 					const Win &w = *rectWins[ i ];
+ 					if( strstr( w.name.c_str(), "ButtonGeneral" ) != NULL || strstr( w.name.c_str(), "GeneralsExp" ) != NULL )
+ 						fprintf( stderr, "GXUiScale: ControlBar.wnd window %s design x[%.3f,%.3f] y[%.3f,%.3f] -> fitted x[%.3f,%.3f] y[%.3f,%.3f]\n",
+-							w.name.c_str(), w.lo[ 0 ] / w.res[ 0 ], w.hi[ 0 ] / w.res[ 0 ], w.lo[ 1 ] / w.res[ 1 ], w.hi[ 1 ] / w.res[ 1 ],
+-							w.lo[ 0 ] / w.res[ 0 ] * axisK[ 0 ] + axisAdd[ 0 ], w.hi[ 0 ] / w.res[ 0 ] * axisK[ 0 ] + axisAdd[ 0 ],
+-							w.lo[ 1 ] / w.res[ 1 ] * axisK[ 1 ] + axisAdd[ 1 ], w.hi[ 1 ] / w.res[ 1 ] * axisK[ 1 ] + axisAdd[ 1 ] );
++							w.name.c_str(), w.flo[ 0 ], w.fhi[ 0 ], w.flo[ 1 ], w.fhi[ 1 ],
++							w.flo[ 0 ] * axisK[ 0 ] + axisAdd[ 0 ], w.fhi[ 0 ] * axisK[ 0 ] + axisAdd[ 0 ],
++							w.flo[ 1 ] * axisK[ 1 ] + axisAdd[ 1 ], w.fhi[ 1 ] * axisK[ 1 ] + axisAdd[ 1 ] );
+ 				}
+ 			t.kx = axisK[ 0 ];
+ 			t.ky = axisK[ 1 ];
+ 			t.addX = axisAdd[ 0 ];
+ 			t.addY = axisAdd[ 1 ];
+-			// Text grows with the layout's height, as far as its width -- already stretched by the
+-			// screen being wider than 4:3 -- leaves room for.
+-			const Real aspectRoom = ( (Real)TheDisplay->getWidth() / 800.0f ) / ( (Real)TheDisplay->getHeight() / 600.0f );
+-			t.fontK = fmaxf( 1.0f, fminf( t.ky, t.kx * fmaxf( aspectRoom, 1.0f ) ) );
++			// Text grows with the layout, as far as each axis leaves room for it. The room
++			// is the window growth over the lettering's own base scale, measured against
++			// the ratio the layout was authored at: a stretched classic screen leaves its
++			// width room (windows stretched wider than the min-axis lettering), a fitted
++			// one leaves none beyond the growth itself, and the wide staging rooms were
++			// measured for 1.4 lettering at 1080 (parseScreenRect's wide font scale).
++			Real textBase = 1.0f;
++			Real authoredRatio = 1.0f;
++			if( wideShellScreen )
++			{
++				textBase = fminf( winScale[ 0 ], winScale[ 1 ] ) * resY / 1080.0f * 1.4f;
++				authoredRatio = resY / 1080.0f * 1.4f;
++			}
++			else if( TheGlobalLanguageData )
++				textBase = (Real)TheGlobalLanguageData->adjustFontSize( 10 ) / 10.0f;
++			if( textBase < 0.25f )
++				textBase = 0.25f;
++			const Real roomX = authoredRatio * winScale[ 0 ] / textBase;
++			const Real roomY = authoredRatio * winScale[ 1 ] / textBase;
++			t.fontK = fmaxf( 1.0f, fminf( t.ky * roomY, t.kx * roomX ) );
+ 			// Slots that would leave the top of the screen wrap into further columns to the left.
+ 			if( t.active && rule->wrapSlotPrefix )
+ 			{
+@@ -518,7 +622,7 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 					const Win &w = *rectWins[ i ];
+ 					if( w.name.compare( 0, prefixLen, rule->wrapSlotPrefix ) == 0 )
+ 					{
+-						Slot sl = { i, w.depth, { w.lo[ 0 ] / w.res[ 0 ], w.lo[ 1 ] / w.res[ 1 ], w.hi[ 0 ] / w.res[ 0 ], w.hi[ 1 ] / w.res[ 1 ] } };
++						Slot sl = { i, w.depth, { w.flo[ 0 ], w.flo[ 1 ], w.fhi[ 0 ], w.fhi[ 1 ] } };
+ 						slots.push_back( sl );
+ 					}
+ 				}
+@@ -538,7 +642,7 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 					// power button came out a third larger again (owner's photo: "the size of the map").
+ 					// Slots taller than Zero Hour's are brought down to its height; the stack still rests
+ 					// on the bar at the right edge, where the bottom slot's corner was.
+-					const Real zeroHourSlotH = 41.0f / 600.0f;
++					const Real zeroHourSlotH = 41.0f / 600.0f * placedScaleFrac[ 1 ];
+ 					const Real slotH = slots[ 0 ].r[ 3 ] - slots[ 0 ].r[ 1 ];
+ 					const Real k = t.ky * ( slotH > zeroHourSlotH ? zeroHourSlotH / slotH : 1.0f );
+ 					const Real bottom0 = slots[ 0 ].r[ 3 ] * t.ky + t.addY;
+@@ -627,8 +731,8 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 					if( p.scaled[ i ] != 1 )
+ 						continue;
+ 					const Win &w = *rectWins[ i ];
+-					const Real wx0 = w.lo[ 0 ] / w.res[ 0 ] * t.kx + t.addX, wx1 = w.hi[ 0 ] / w.res[ 0 ] * t.kx + t.addX;
+-					const Real wy0 = w.lo[ 1 ] / w.res[ 1 ] * t.ky + t.addY, wy1 = w.hi[ 1 ] / w.res[ 1 ] * t.ky + t.addY;
++					const Real wx0 = w.flo[ 0 ] * t.kx + t.addX, wx1 = w.fhi[ 0 ] * t.kx + t.addX;
++					const Real wy0 = w.flo[ 1 ] * t.ky + t.addY, wy1 = w.fhi[ 1 ] * t.ky + t.addY;
+ 					const Real ox = fminf( r[ 2 ], wx1 ) - fmaxf( r[ 0 ], wx0 );
+ 					const Real oy = fminf( r[ 3 ], wy1 ) - fmaxf( r[ 1 ], wy0 );
+ 					if( ox > 0.01f && oy > 0.01f )
+@@ -725,7 +829,7 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 				Real panelLeft = sx0;
+ 				for( size_t i = 0; i < rectWins.size(); ++i )
+ 					if( rectWins[ i ]->name.compare( 0, 9, "MapBorder" ) == 0 && p.scaled[ i ] == 1 )
+-						panelLeft = fmaxf( panelLeft, ( rectWins[ i ]->lo[ 0 ] / rectWins[ i ]->res[ 0 ] ) * t.kx + t.addX );
++						panelLeft = fmaxf( panelLeft, rectWins[ i ]->flo[ 0 ] * t.kx + t.addX );
+ 				const Real left = 0.08f, right = panelLeft - 0.02f, top = 0.12f, bottom = 0.88f;
+ 				const Real gw = growRect[ 2 ] - growRect[ 0 ], gh = growRect[ 3 ] - growRect[ 1 ];
+ 				if( right - left > 0.05f && gw > 0.0f && gh > 0.0f )
+@@ -740,6 +844,36 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 					p.scaled[ growMarker ] = 3;
+ 				}
+ 			}
++			// Excluded buttons grow in place: size by the layout's own growth, anchored
++			// on the screen edge the button sits against, so the update and map-pack
++			// buttons on the main menu keep pace with the menu around them instead of
++			// shrinking by standing still (1.31.1 unslop review). Decision 3 with the
++			// button's own centre as pivot; children follow through inherit below.
++			if( t.active )
++			{
++				const Real gk = fminf( t.kx, t.ky );
++				if( gk > 1.001f )
++					for( size_t gi = 0; gi < growInPlace.size(); ++gi )
++					{
++						const size_t idx = growInPlace[ gi ];
++						if( idx >= rectWins.size() || p.scaled[ idx ] != 0 )
++							continue;
++						const Win &w = *rectWins[ idx ];
++						const Real ocx = ( w.flo[ 0 ] + w.fhi[ 0 ] ) * 0.5f;
++						const Real ocy = ( w.flo[ 1 ] + w.fhi[ 1 ] ) * 0.5f;
++						const Real ncx = ocx < 0.5f ? w.flo[ 0 ] + ( w.fhi[ 0 ] - w.flo[ 0 ] ) * gk * 0.5f
++							: w.fhi[ 0 ] - ( w.fhi[ 0 ] - w.flo[ 0 ] ) * gk * 0.5f;
++						const Real ncy = ocy < 0.5f ? w.flo[ 1 ] + ( w.fhi[ 1 ] - w.flo[ 1 ] ) * gk * 0.5f
++							: w.fhi[ 1 ] - ( w.fhi[ 1 ] - w.flo[ 1 ] ) * gk * 0.5f;
++						Real *o = &p.offset[ idx * 5 ];
++						o[ 0 ] = ocx;
++						o[ 1 ] = ocy;
++						o[ 2 ] = ncx;
++						o[ 3 ] = ncy;
++						o[ 4 ] = gk;
++						p.scaled[ idx ] = 3;
++					}
++			}
+ 			// Windows inside a moved one go with it.
+ 			for( size_t i = 0; i < p.scaled.size() && i < inherit.size(); ++i )
+ 			{
+@@ -773,6 +907,12 @@ static const GXUiScale::Transform &ensureLayoutTransform( const char *layoutFile
+ 	Parsing p;
+ 	p.next = 0;
+ 	p.transform = kIdentity;
++	// The layouts ensured this way are the bar's (sharedWith / restsOn bases):
++	// bar-owned, so the loader stretches them and design fractions stand.
++	p.fitPlacement = FALSE;
++	p.shellScreen = FALSE;
++	p.anchorX = 0.5f;
++	p.anchorY = 0.5f;
+ 	std::string path = std::string( "Window\\" ) + layoutFile;
+ 	File *file = TheFileSystem ? TheFileSystem->openFile( path.c_str(), File::READ ) : nullptr;
+ 	if( file )
+@@ -815,6 +955,11 @@ void setControlBarLeftEdge( Real leftEdge )
  	t.active = TRUE;
  	t.kx = ( 1.0f - leftEdge ) * ( base.active ? base.kx : 1.0f );
  	t.addX = leftEdge + ( 1.0f - leftEdge ) * ( base.active ? base.addX : 0.0f );
@@ -397,8 +761,88 @@ index 4764fb0..658a676 100644
  	if( !base.active )
  	{
  		t.ky = 1.0f;
+@@ -824,16 +969,18 @@ void setControlBarLeftEdge( Real leftEdge )
+ 	current = t;
+ }
+ 
+-void beginLayout( const char *layoutFile, const char *text, Int length )
++void beginLayout( const char *layoutFile, const char *text, Int length,
++	Bool fitPlacement, Bool shellScreen, Real anchorX, Real anchorY )
+ {
+ 	if( strcmp( baseName( layoutFile ), "ControlBar.wnd" ) == 0 )
+ 		s_barStandardKept = FALSE;
+ 	Parsing p;
+ 	p.next = 0;
+ 	p.transform = kIdentity;
+-	p.resolutionFontK = 1.0f;
+-	if( TheDisplay && strcmp( baseName( layoutFile ), "ExtrasMenu.wnd" ) == 0 )
+-		p.resolutionFontK = fmaxf( 1.0f, fminf( TheDisplay->getWidth() / 800.0f, TheDisplay->getHeight() / 600.0f ) );
++	p.fitPlacement = fitPlacement;
++	p.shellScreen = shellScreen;
++	p.anchorX = anchorX;
++	p.anchorY = anchorY;
+ 	const Rule *rule = findRule( layoutFile );
+ 	analyzeLayout( rule, layoutFile, text, length, p );
+ 	if( rule && rule->sharedWith )
+@@ -908,15 +1055,25 @@ void mapNextWindowRect( Int *loX, Int *loY, Int *hiX, Int *hiY )
+ 
+ Int scaleFontSize( Int size )
+ {
+-	if( s_parsing.empty() )
+-		return size;
+-	const Parsing &p = s_parsing.back();
+-	if( p.resolutionFontK != 1.0f )
+-		return (Int)floorf( size * p.resolutionFontK + 0.5f );
+-	const Int index = p.next - 1;
+-	if( !p.transform.active || index < 0 || index >= (Int)p.scaled.size() || ( p.scaled[ index ] != 1 && p.scaled[ index ] != 4 ) )
+-		return size;
+-	return (Int)floorf( size * p.transform.fontK + 0.5f );
++	// The layout's own growth for this window (1 when the layout or the window does
++	// not scale), then the owner's text size on top of it. The text size used to be
++	// suppressed here wholesale (committee 2026-11-22) so it could not double-scale
++	// with the layout factor -- which also meant the launcher's text slider never
++	// reached any .wnd lettering at all, on any screen (1.31.1 unslop review). It
++	// now applies, capped at 1.6x over the layout growth so the largest text still
++	// fits the windows it sits in; shrinking applies whole.
++	Real layoutK = 1.0f;
++	if( !s_parsing.empty() )
++	{
++		const Parsing &p = s_parsing.back();
++		const Int index = p.next - 1;
++		if( p.transform.active && index >= 0 && index < (Int)p.scaled.size()
++			&& ( p.scaled[ index ] == 1 || p.scaled[ index ] == 3 || p.scaled[ index ] == 4 ) )
++			layoutK = p.transform.fontK;
++	}
++	const Real textK = FontLibraryTextScale();
++	const Real mult = layoutK * ( textK > 1.0f ? fminf( textK, 1.6f ) : textK );
++	return (Int)floorf( size * mult + 0.5f );
+ }
+ 
+ } // namespace GXUiScale
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameFont.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameFont.cpp
+index 8f8eaa3..85a707a 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameFont.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameFont.cpp
+@@ -184,7 +184,7 @@ void FontLibrary::reset( void )
+ // re-rasterize at the new size (the Arabic shaping path is untouched). The pivot
+ // is the authored 70 (Language.ini's 0.7): at the shipped default the factor is
+ // exactly 1.0 and nothing changes; the factor is clamped to [0.5, 2.0].
+-static Real fontLibraryTextScale( void )
++Real FontLibraryTextScale( void )
+ {
+ 	static Real s_k = -1.0f;
+ 	if( s_k < 0.0f )
+@@ -215,7 +215,7 @@ GameFont *FontLibrary::getFont( AsciiString name, Int pointSize, Bool bold )
+ 	// which applies the layout's own font factor instead)
+ 	if( m_textScaleSuppression == 0 )
+ 	{
+-		const Real textK = fontLibraryTextScale();
++		const Real textK = FontLibraryTextScale();
+ 		if( textK != 1.0f )
+ 			pointSize = (Int)( pointSize * textK + 0.5f );
+ 	}
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
-index e687648..4379441 100644
+index e687648..9ff3feb 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
 +++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GameWindowManagerScript.cpp
 @@ -59,6 +59,7 @@
@@ -409,7 +853,7 @@ index e687648..4379441 100644
  #include "GameClient/GXUiScale.h"
  #include "GameClient/WindowLayout.h"
  #include "GameClient/Gadget.h"
-@@ -824,9 +825,12 @@ static Bool parseFont( char *token, WinInstanceData *instData,
+@@ -824,9 +825,18 @@ static Bool parseFont( char *token, WinInstanceData *instData,
  	// The interface scale (GXUiScale.h): a ruled layout's lettering grows with
  	// its windows, by the layout transform's own font factor; unruled layouts
  	// pass through unchanged. The bar's own layouts are placed by the bar's
@@ -419,20 +863,38 @@ index e687648..4379441 100644
 +	// 125%, so the lettering takes the growth the windows took.
  	if( theLayoutIsBarOwned )
 -		fontSize = REAL_TO_INT_FLOOR( fontSize * GXUiScale::userScale() );
++	{
++		// The owner's text size rides on the bar's growth, capped like
++		// GXUiScale::scaleFontSize caps it (getFont is suppressed below).
++		const Real textK = FontLibraryTextScale();
++		const Real cappedTextK = textK > 1.0f ? min( textK, 1.6f ) : textK;
 +		fontSize = REAL_TO_INT_FLOOR( fontSize * ( TheDisplay
-+			? ControlBarBarGrowthFor( TheDisplay->getWidth(), TheDisplay->getHeight() ) : 1.0f ) );
++			? ControlBarBarGrowthFor( TheDisplay->getWidth(), TheDisplay->getHeight() ) : 1.0f ) * cappedTextK );
++	}
  	else
  		fontSize = GXUiScale::scaleFontSize( fontSize );
  
+@@ -2983,7 +2993,9 @@ GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
+ 			char *text = size > 0 ? new char[ size ] : nullptr;
+ 			const Int got = text ? file->read( text, size ) : 0;
+ 			file->seek( 0, File::START );
+-			GXUiScale::beginLayout( name, text, got );
++			GXUiScale::beginLayout( name, text, got,
++				theLayoutPlacement == LAYOUT_FIT, theLayoutIsShellScreen,
++				theLayoutAnchor.x, theLayoutAnchor.y );
+ 			delete[] text;
+ 		}
+ 		~UiScaleLayoutScope() { GXUiScale::endLayout(); }
 diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
-index 6657c6f..aa05762 100644
+index 6657c6f..5a5b666 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
 +++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
-@@ -69,6 +69,7 @@ public:
+@@ -69,6 +69,8 @@ public:
  	virtual void setWidth( UnsignedInt width );
  	virtual void setHeight( UnsignedInt height );
  	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );
 +	virtual Int getRefreshRateHz( void );
++	virtual void getSafeAreaFractions( Real *left, Real *top, Real *right, Real *bottom );
   	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate);
  	virtual void doSmartAssetPurgeAndPreload(const char* usageFileName);
  #if defined(_DEBUG) || defined(_INTERNAL)
@@ -586,10 +1048,29 @@ index a7202e5..63f7c55 100644
  	return D3D_OK;
  }
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-index fe35b73..ccc9141 100644
+index fe35b73..b428ad4 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
-@@ -2073,10 +2073,19 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
+@@ -1974,6 +1974,9 @@ SdlGpuFrame::SdlGpuFrame() :
+ 	TargetSet = false;
+ }
+ 
++// The live window, for the safe-area query GXUiScale makes through W3DDisplay.
++static SDL_Window *s_safe_area_window = NULL;
++
+ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsigned int height, std::string & error)
+ {
+ 	ZH_CRUMB("frame-create: begin");
+@@ -2013,6 +2016,8 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
+ 	ZH_CRUMB("frame-create: device-ok");
+ 	// The one place a RenderWindow is taken back to what it is: C2 hands the device its SDL_Window.
+ 	frame->Window = reinterpret_cast<SDL_Window *>(window);
++	// The live window, for the safe-area query GXUiScale makes through W3DDisplay.
++	s_safe_area_window = frame->Window;
+ 	if (frame->Window != NULL && !SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
+ 		// (1.30.24) On Android the native window's surface routinely is not ready the instant
+ 		// device creation asks for it -- the launch racing the activity to the foreground, a
+@@ -2073,10 +2078,19 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
  {
  	if (Window == NULL)
  		return true;
@@ -611,7 +1092,7 @@ index fe35b73..ccc9141 100644
  	if (PresentationKnown && VSync == selected_vsync)
  		return true;
  	PresentationKnown = false;
-@@ -2085,10 +2094,15 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
+@@ -2085,10 +2099,15 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
  		return SDL_SetGPUSwapchainParameters(GpuDevice, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, candidate);
  	}, applied))
  		return false;
@@ -629,11 +1110,33 @@ index fe35b73..ccc9141 100644
  	return true;
  }
  
-@@ -2143,8 +2157,20 @@ SdlGpuFrame::~SdlGpuFrame()
+@@ -2143,8 +2162,42 @@ SdlGpuFrame::~SdlGpuFrame()
  // carries it and the stored BackWidth/BackHeight match the composition the
  // game lays out -- viewports, the present log line and every consumer stay
  // consistent with the textures actually created.
 +// The quality governor's render scale (SdlQualityGovernor): -1 for none.
++
++void Sdl_Safe_Area_Fractions(float *left, float *top, float *right, float *bottom)
++{
++	if (left) *left = 0.0f;
++	if (top) *top = 0.0f;
++	if (right) *right = 0.0f;
++	if (bottom) *bottom = 0.0f;
++	if (s_safe_area_window == NULL)
++		return;
++	SDL_Rect safe;
++	int winW = 0, winH = 0;
++	if (!SDL_GetWindowSafeArea(s_safe_area_window, &safe))
++		return;
++	if (!SDL_GetWindowSize(s_safe_area_window, &winW, &winH) || winW <= 0 || winH <= 0)
++		return;
++	// The safe rect and the window size share SDL's window coordinate space, so
++	// the fractions hold whatever the pixel density is.
++	if (left) *left = (float)safe.x / (float)winW;
++	if (top) *top = (float)safe.y / (float)winH;
++	if (right) *right = (float)(winW - (safe.x + safe.w)) / (float)winW;
++	if (bottom) *bottom = (float)(winH - (safe.y + safe.h)) / (float)winH;
++}
 +// While set it stands in for the launcher's choice, and the next display
 +// mode W3DDisplay sets composes at it -- the scale is never changed under
 +// a live composition, only at the mode sets that already relayout the game.
@@ -650,7 +1153,7 @@ index fe35b73..ccc9141 100644
  	static float scale = -1.0f;
  	if (scale < 0.0f) {
  		scale = 1.0f;
-@@ -4711,6 +4737,18 @@ bool SdlGpuFrame::Create_Warp_Pipelines()
+@@ -4711,6 +4764,18 @@ bool SdlGpuFrame::Create_Warp_Pipelines()
  	return true;
  }
  
@@ -669,7 +1172,7 @@ index fe35b73..ccc9141 100644
  void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const char * chain_text)
  {
  	const char * driver = (GpuDevice != NULL) ? SDL_GetGPUDeviceDriver(GpuDevice) : NULL;
-@@ -4750,6 +4788,12 @@ void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const
+@@ -4750,6 +4815,12 @@ void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const
  			env_tier = SdlPostTier::TIER_FULL;
  		}
  	}
@@ -751,100 +1254,11 @@ index e8c8d2c..24c5f8a 100644
  }
  
  // A backend may partly change its swapchain before reporting failure. Explicitly
-diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
-new file mode 100644
-index 0000000..c9f09b4
---- /dev/null
-+++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
-@@ -0,0 +1,83 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
-+#pragma once
-+
-+// The dynamic quality governor (1.31.1): frame work is measured against the
-+// panel's own refresh budget, and when the work will not fit, quality steps
-+// down in the order that buys the most frame time for the least picture:
-+// the post chain's tier first (full -> reduced -> off, the machinery
-+// SdlPostTier already decides with), then the render scale the next display
-+// mode is set with.  Steps come back up only after sustained headroom, so a
-+// crowded minute degrades gracefully instead of quantizing 120 -> 60 -> 30
-+// and a quiet minute restores the full picture on its own.
-+//
-+// Pure decision logic over plain facts, like SdlPostTier: the device
-+// supplies the measurements, this says what step runs.  A window is one
-+// evaluation (the caller evaluates every few hundred frames); the dwell
-+// keeps steps from flapping inside a single fight.
-+namespace SdlQualityGovernor
-+{
-+	enum Step
-+	{
-+		STEP_FULL = 0,			///< post tier as decided, render scale as chosen
-+		STEP_POST_REDUCED = 1,	///< post tier forced reduced
-+		STEP_POST_OFF = 2,		///< post chain off
-+		STEP_RENDER_75 = 3,		///< post off, next display mode renders at 75%
-+		STEP_COUNT = 4
-+	};
-+
-+	struct State
-+	{
-+		int step;
-+		int windows_since_change;	///< evaluations since the step last moved
-+		int headroom_windows;		///< consecutive evaluations with room to spare
-+	};
-+
-+	inline State Initial_State()
-+	{
-+		State state;
-+		state.step = STEP_FULL;
-+		state.windows_since_change = 0;
-+		state.headroom_windows = 0;
-+		return state;
-+	}
-+
-+	// work_p95_ms: the frame's own work (present wait excluded) at p95 over
-+	// the window.  budget_ms: one refresh interval of the panel in use.
-+	// Returns the step to run now (state.step, possibly moved).
-+	inline int Evaluate(State &state, double work_p95_ms, double budget_ms)
-+	{
-+		if (budget_ms <= 0.0)
-+			return state.step;
-+		++state.windows_since_change;
-+
-+		const double over = work_p95_ms / budget_ms;
-+		if (over > 1.15)
-+		{
-+			state.headroom_windows = 0;
-+			// One step per two windows: a step's effect must be measured
-+			// before the next is spent.
-+			if (state.windows_since_change >= 2 && state.step < STEP_COUNT - 1)
-+			{
-+				++state.step;
-+				state.windows_since_change = 0;
-+			}
-+			return state.step;
-+		}
-+		if (over < 0.55)
-+		{
-+			++state.headroom_windows;
-+			// Quality returns slowly: three quiet windows and a dwell,
-+			// so the step up is earned by a scene that stays light.
-+			if (state.headroom_windows >= 3 && state.windows_since_change >= 3 && state.step > STEP_FULL)
-+			{
-+				--state.step;
-+				state.windows_since_change = 0;
-+				state.headroom_windows = 0;
-+			}
-+			return state.step;
-+		}
-+		state.headroom_windows = 0;
-+		return state.step;
-+	}
-+}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
-index d59c0c6..bc4c4c7 100644
+index d59c0c6..3b6370d 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 +++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
-@@ -2336,6 +2336,16 @@ static UnsignedInt s_pacingFrame = 0;
+@@ -2336,6 +2336,21 @@ static UnsignedInt s_pacingFrame = 0;
  /* Smooth motion's default: a blend only on a display that refreshes faster than the logic ticks.  A display
  	 at the logic's rate or slower shows a new tick every refresh already, and the blend would only draw each
  	 one a tick late.  The adapter's mode is asked once. */
@@ -858,19 +1272,29 @@ index d59c0c6..bc4c4c7 100644
 +	return mode.RefreshRate > 0 ? (Int)mode.RefreshRate : 60;
 +}
 +
++void W3DDisplay::getSafeAreaFractions( Real *left, Real *top, Real *right, Real *bottom )
++{
++	Sdl_Safe_Area_Fractions( left, top, right, bottom );
++}
++
  static Bool displayOutpacesLogic()
  {
  	static Int refresh = -1;
 diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
-index 663d6bb..89ae19f 100644
+index 663d6bb..4b5db5e 100644
 --- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
 +++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
-@@ -389,6 +389,8 @@ void Direct3D11_Set_VSync(bool enabled);
+@@ -389,6 +389,13 @@ void Direct3D11_Set_VSync(bool enabled);
  // shrinks with the raster (1.30.15); before that only the frame targets
  // shrank and the full-size composition was clipped inside them.
  float Sdl_Render_Scale();
 +void Sdl_Set_Governor_Render_Scale(float scale);
 +void Sdl_Set_Governor_Particle_Cap(int cap);
++
++// The window's safe area (display cutout and gesture insets) as fractions of
++// the window, per edge; zeros when the platform reports none. GXUiScale keeps
++// grown content out of it.
++void Sdl_Safe_Area_Fractions(float *left, float *top, float *right, float *bottom);
  
  // -dx11post: the effects run over the finished frame, named in the order they run, as in "fxaa" or
  // "fxaa,sharpen".  "off" or an empty chain draws straight into the swap chain the way the backend
