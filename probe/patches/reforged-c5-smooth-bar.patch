@@ -1406,18 +1406,28 @@ index e0cf6b9..3f94db2 100644
  	   3 seconds, which must yield 90 logic frames, not 900. */
  	Real accum = 0.0f;
 diff --git a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
-index 085e16c..5baee43 100644
+index 085e16c..5069b89 100644
 --- a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
 +++ b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
-@@ -31,6 +31,7 @@
+@@ -29,8 +29,17 @@
+ //     the same pass into the swap chain's texture instead of this test's.
+ //   - Any GPU but this one.  Exits 77, and ctest reports it skipped, where SDL has no GPU device.
  
++// Selfcheck link stubs (1.31.1): PosixDevice9Timing.cpp now calls the quality
++// governor, which reads TheBenchLogicTickMeanMS (GameEngine.cpp) and sets the
++// particle cap via Sdl_Set_Governor_Particle_Cap (GlobalData.cpp). This target
++// links posixd3d9 without the game-engine objects, so it provides inert
++// definitions; the game build uses the real ones.
++float TheBenchLogicTickMeanMS = 0.0f;
++void Sdl_Set_Governor_Particle_Cap(int) {}
++
  #include "SdlGpuFrame.h"
  #include "SdlPresentMode.h"
 +#include "SdlQualityGovernor.h"
  #include "SdlPipelineCache.h"
  #include "SdlConstants.h"
  #include "SdlResourceMirror.h"
-@@ -7112,10 +7113,28 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
+@@ -7112,10 +7121,28 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
  int main()
  {
  	ZH_CRUMB("init-begin");
