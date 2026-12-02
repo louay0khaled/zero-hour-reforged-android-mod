@@ -46,17 +46,35 @@ name: Build Zero Hour Reforged APK
 permissions:
   contents: write
 
+# Two channels (Round A, RA3-Native pattern):
+# * workflow_dispatch -> stable test build: explicit version_name +
+#   version_code inputs, published as release v<version_name> exactly
+#   as before. The resolution step below fails fast on blank inputs
+#   instead of silently falling back to the stale build.gradle
+#   defaults (1.17 / code 22) and a vbuild-<run> tag.
+# * push to main (build-relevant paths only) -> nightly: automatic
+#   version 1.31.1-nightly.<run_number>, versionCode 1000+run_number,
+#   published to the moving "nightly" prerelease. To disable the
+#   nightly channel, delete the push trigger below (one block).
 on:
   workflow_dispatch:
     inputs:
       version_name:
         type: string
-        description: "Override versionName (blank = build.gradle default, currently '1.17'). Bump together with version_code for a new release."
+        description: "Stable versionName (required for manual builds, e.g. 1.31.1). Ignored on push/nightly runs."
         default: ""
       version_code:
         type: string
-        description: "Override versionCode (blank = build.gradle default, currently 22). Must increase between published releases."
+        description: "Stable versionCode (required for manual builds, digits only). Must increase between published releases. Ignored on push/nightly runs."
         default: ""
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-apk.yml'
+      - 'ci/**'
+      - 'fonts/**'
+      - 'probe/data/**'
+      - 'probe/patches/**'
 
 env:
   PRESET: android-vulkan
@@ -72,12 +90,59 @@ env:
   CMDLINE_TOOLS_SHA1: "5fdcc763663eefb86a5b8879697aa6088b041e70"
   VCPKG_COMMIT: "42e4e33e1505c9f47b58c21e0f557c1571b751ee"
 
+# A newer push supersedes a still-running nightly on the same ref;
+# a manual stable dispatch is never cancelled by a push (different
+# group, and cancel-in-progress is push-only).
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event_name == 'push' && 'nightly' || 'stable' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   build-apk:
     name: ZeroHourReforged-apk
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      # Round A: resolve the build channel + version once, up front, so
+      # packaging and publishing consume one pair of values. Manual
+      # dispatch keeps the explicit-input stable path (blank inputs
+      # fail here, in seconds, instead of after an hour of building);
+      # a push becomes a nightly with an automatic version.
+      - name: Resolve build channel and version
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            CHANNEL="nightly"
+            VERSION_NAME="1.31.1-nightly.${{ github.run_number }}"
+            VERSION_CODE="$((1000 + ${{ github.run_number }}))"
+            RELEASE_TAG="nightly"
+          else
+            CHANNEL="stable"
+            VERSION_NAME="$INPUT_VERSION_NAME"
+            VERSION_CODE="$INPUT_VERSION_CODE"
+            if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+              echo "::error::manual stable builds require explicit version_name and version_code inputs"
+              exit 1
+            fi
+            case "$VERSION_CODE" in
+              *[!0-9]*)
+                echo "::error::version_code must be digits only, got '$VERSION_CODE'"
+                exit 1
+                ;;
+            esac
+            RELEASE_TAG="v$VERSION_NAME"
+          fi
+          {
+            echo "BUILD_CHANNEL=$CHANNEL"
+            echo "BUILD_VERSION_NAME=$VERSION_NAME"
+            echo "BUILD_VERSION_CODE=$VERSION_CODE"
+            echo "BUILD_RELEASE_TAG=$RELEASE_TAG"
+          } >> "$GITHUB_ENV"
+          echo "channel=$CHANNEL version_name=$VERSION_NAME version_code=$VERSION_CODE release_tag=$RELEASE_TAG"
+
       # Disk headroom (2026-11-24): runs #78 and #79 both died of "No space
       # left on device" on stock runners -- #78 extracting the vcpkg cache,
       # #79 compiling the frame selfcheck after a full vcpkg source rebuild.
@@ -106,6 +171,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: reforged-overlay
+          # Round A: full history + tags so the release-notes step can
+          # run git log since the previous v* tag.
+          fetch-depth: 0
 
       - name: Checkout Reforged engine (pinned, C3 payload)
         uses: actions/checkout@v4
@@ -271,6 +339,26 @@ jobs:
           grep -q "getSafeAreaFractions" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
           grep -q "placedScaleFrac" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
           test -f "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h"
+          # c6 (round B, RA3-Native techniques): bloom reads a half-res
+          # scene copy on the LIVE native post path, the governor's tier
+          # is wired into that path (c5 only re-armed the legacy chain),
+          # and a prof.flag file enables per-pass cpu-submit reporting.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c6-roundb.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c6-roundb.patch"
+          grep -q "Targets.Half" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp"
+          grep -q "prof.flag" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp"
+          grep -q "Post_Tier_State" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h"
+          grep -q "native tier" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp"
+          # c7 (1.31.1 device-test fixes): presentation actually applies
+          # (PresentationKnown starts false, so MAILBOX is not skipped),
+          # and the sidebar layout grows by one uniform factor with the
+          # owner's interface size, paging its cameos by the rows that fit.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c7-fixes.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c7-fixes.patch"
+          grep -q "PresentationKnown(false)" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "HudLayoutForScreenScaled" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/Display.cpp"
+          grep -q "cameoRows" "$SRC/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h"
+          grep -q "s_cameoRows" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarSidebar.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
@@ -726,8 +814,8 @@ jobs:
           # libgenerals.so out of jniLibs -- only the one play engine
           # above (plus the tests payload) enters the APK.
           GX_OMIT_HOST_ENGINES: "1"
-          GX_ANDROID_VERSION_CODE: ${{ inputs.version_code }}
-          GX_ANDROID_VERSION_NAME: ${{ inputs.version_name }}
+          GX_ANDROID_VERSION_CODE: ${{ env.BUILD_VERSION_CODE }}
+          GX_ANDROID_VERSION_NAME: ${{ env.BUILD_VERSION_NAME }}
         run: |
           ./scripts/build/android/package-android-zh.sh
 
@@ -825,6 +913,60 @@ jobs:
       # as a GitHub Release asset on this repo instead of an artifact.
       # A download channel for test builds only -- the official signed
       # launch still waits for the owner's word.
+      # Round A: release notes carry the APK size + SHA-256 and a
+      # changelog from git log since the previous v* tag (the overlay
+      # checkout above is fetch-depth: 0 for exactly this). A stable
+      # release may prepend hand-written notes from
+      # docs/releases/<tag>.md when that file exists.
+      - name: Prepare release notes
+        run: |
+          set -euo pipefail
+          APK="${{ steps.locate.outputs.path }}"
+          [ -f "$APK" ] || { echo "::error::APK not found at $APK"; exit 1; }
+          SIZE="$(stat -c %s "$APK")"
+          SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          CHANGES="$RUNNER_TEMP/release-changes.md"
+          if [ "$BUILD_CHANNEL" = "nightly" ]; then
+            PREV="$(git -C reforged-overlay describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)"
+          else
+            PREV="$(git -C reforged-overlay describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$BUILD_RELEASE_TAG" HEAD 2>/dev/null || true)"
+          fi
+          if [ -n "$PREV" ]; then
+            git -C reforged-overlay log --no-merges --pretty='- %s (%h)' "$PREV..HEAD" > "$CHANGES"
+            SINCE="$PREV"
+          else
+            git -C reforged-overlay log --no-merges --pretty='- %s (%h)' -n 40 HEAD > "$CHANGES"
+            SINCE="the first commit"
+          fi
+          [ -s "$CHANGES" ] || echo "- (no commits since $SINCE)" > "$CHANGES"
+          : > "$NOTES"
+          if [ "$BUILD_CHANNEL" = "stable" ] && [ -f "reforged-overlay/docs/releases/$BUILD_RELEASE_TAG.md" ]; then
+            cat "reforged-overlay/docs/releases/$BUILD_RELEASE_TAG.md" >> "$NOTES"
+            echo >> "$NOTES"
+          fi
+          {
+            if [ "$BUILD_CHANNEL" = "nightly" ]; then
+              echo "**Nightly test build** of \`${{ github.sha }}\` ($(date -u +%F\ %H:%M) UTC). It may be broken -- stable versions are on the releases page."
+              echo
+              echo "- Version: $BUILD_VERSION_NAME (versionCode $BUILD_VERSION_CODE)"
+            else
+              echo "Test build $BUILD_RELEASE_TAG, delivered as a Release asset because the Actions artifact quota is exhausted. Not the official signed launch."
+              echo
+              echo "- Version: $BUILD_VERSION_NAME (versionCode $BUILD_VERSION_CODE)"
+              echo "- Commit: \`${{ github.sha }}\`"
+            fi
+            echo "- APK: \`$APK\`, $SIZE bytes"
+            echo "- SHA-256: \`$SHA\`"
+            echo
+            echo "If the installer says the file is invalid, the download was incomplete: download it again and compare the SHA-256."
+            echo
+            echo "### Changes since $SINCE"
+            echo
+            cat "$CHANGES"
+          } >> "$NOTES"
+          echo "release notes prepared (channel=$BUILD_CHANNEL, since=$SINCE, apk=$SIZE bytes)"
+
       - name: Publish APK as GitHub Release asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -835,19 +977,42 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VER="${{ inputs.version_name }}"
-          if [ -z "$VER" ]; then VER="build-${{ github.run_number }}"; fi
-          TAG="v$VER"
+          TAG="$BUILD_RELEASE_TAG"
           APK="${{ steps.locate.outputs.path }}"
+          NOTES="$RUNNER_TEMP/release-notes.md"
           [ -f "$APK" ] || { echo "::error::APK not found at $APK"; exit 1; }
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+          [ -f "$NOTES" ] || { echo "::error::release notes not found at $NOTES"; exit 1; }
+          if [ "$BUILD_CHANNEL" = "nightly" ]; then
+            # Moving prerelease: point the nightly tag at this commit,
+            # then create-or-refresh the one nightly release. A nightly
+            # never creates a v<version> release.
+            git -C reforged-overlay tag -f nightly "${{ github.sha }}"
+            git -C reforged-overlay push -f origin refs/tags/nightly
+            if gh release view nightly >/dev/null 2>&1; then
+              gh release upload nightly "$APK" --clobber
+              gh release edit nightly \
+                --title "Zero Hour Reforged nightly (test build)" \
+                --notes-file "$NOTES" --prerelease
+            else
+              gh release create nightly "$APK" \
+                --title "Zero Hour Reforged nightly (test build)" \
+                --notes-file "$NOTES" --prerelease \
+                --target "${{ github.sha }}"
+            fi
           else
-            gh release create "$TAG" "$APK" \
-              --title "Zero Hour Reforged $TAG (test build)" \
-              --notes "Test build $TAG, delivered as a Release asset because the Actions artifact quota is exhausted. Not the official signed launch."
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK" --clobber
+              gh release edit "$TAG" \
+                --title "Zero Hour Reforged $TAG (test build)" \
+                --notes-file "$NOTES"
+            else
+              gh release create "$TAG" "$APK" \
+                --title "Zero Hour Reforged $TAG (test build)" \
+                --notes-file "$NOTES" \
+                --target "${{ github.sha }}"
+            fi
           fi
-          echo "APK published as release asset: $TAG"
+          echo "APK published as release asset: $TAG (channel $BUILD_CHANNEL)"
 
       - name: Attach symbol tables to the release
         env:
@@ -855,9 +1020,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VER="${{ inputs.version_name }}"
-          if [ -z "$VER" ]; then VER="build-${{ github.run_number }}"; fi
-          TAG="v$VER"
+          TAG="$BUILD_RELEASE_TAG"
+          if [ "$BUILD_CHANNEL" = "nightly" ]; then
+            # Symbol files are run-numbered; without this the moving
+            # nightly release would accumulate one set per run.
+            gh release view nightly --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -E '^libmainrfxgame-run[0-9]+\.symbols\.txt\.gz$' \
+              | while IFS= read -r asset; do gh release delete-asset nightly "$asset" --yes || true; done || true
+          fi
           if [ -d symbols ]; then
             find symbols -type f -print0 | xargs -0 --no-run-if-empty gh release upload "$TAG" --clobber
           fi
