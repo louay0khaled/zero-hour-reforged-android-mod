@@ -270,6 +270,7 @@ jobs:
           grep -q "FontLibraryTextScale" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
           grep -q "getSafeAreaFractions" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
           grep -q "placedScaleFrac" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
+          test -f "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
