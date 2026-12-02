@@ -430,7 +430,7 @@ jobs:
           set -euo pipefail
           ccache --set-config=max_size=6G
           ccache --set-config=compression=true
-          ccache --set-config=compiler_check=content
+          ccache --set-config=compiler_check=string:ndk-27.2.12479018
           ccache --zero-stats
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
 
@@ -441,8 +441,9 @@ jobs:
           path: |
             /opt/vcpkg
             ~/.cache/vcpkg
-          key: vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}
+          key: vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}-${{ github.run_id }}
           restore-keys: |
+            vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}-
             vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-
 
       - name: Restore DXVK build cache
@@ -481,6 +482,15 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p logs
+          # 1.31.1 speed fix: pin the vcpkg binary cache inside the cached
+          # ~/.cache/vcpkg tree. Runs #91/#92 restored the cache yet vcpkg
+          # reported "Restored 0 package(s) from archives" and rebuilt all
+          # 25 packages, and the exact-key hit skipped the save, freezing
+          # the empty cache forever. Run-scoped keys + always-save (below)
+          # keep the archives current.
+          export VCPKG_DEFAULT_BINARY_CACHE="$HOME/.cache/vcpkg/archives"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          echo "[vcpkg-cache] archives before configure: $(ls "$VCPKG_DEFAULT_BINARY_CACHE" 2>/dev/null | wc -l)"
           cmake --preset ${{ env.PRESET }} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -863,13 +873,13 @@ jobs:
           key: android-sdk-${{ env.CMDLINE_TOOLS_VERSION }}-ndk${{ env.NDK_VERSION }}-p35-bt35
 
       - name: Save vcpkg cache
-        if: always() && steps.cache-vcpkg.outputs.cache-hit != 'true'
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: |
             /opt/vcpkg
             ~/.cache/vcpkg
-          key: vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}
+          key: vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}-${{ github.run_id }}
 
       - name: Save DXVK build cache
         if: always() && steps.cache-dxvk.outputs.cache-hit != 'true'
