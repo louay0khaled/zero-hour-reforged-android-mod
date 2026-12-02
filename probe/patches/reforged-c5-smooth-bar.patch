@@ -1254,6 +1254,95 @@ index e8c8d2c..24c5f8a 100644
  }
  
  // A backend may partly change its swapchain before reporting failure. Explicitly
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+new file mode 100644
+index 0000000..c9f09b4
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++#pragma once
++
++// The dynamic quality governor (1.31.1): frame work is measured against the
++// panel's own refresh budget, and when the work will not fit, quality steps
++// down in the order that buys the most frame time for the least picture:
++// the post chain's tier first (full -> reduced -> off, the machinery
++// SdlPostTier already decides with), then the render scale the next display
++// mode is set with.  Steps come back up only after sustained headroom, so a
++// crowded minute degrades gracefully instead of quantizing 120 -> 60 -> 30
++// and a quiet minute restores the full picture on its own.
++//
++// Pure decision logic over plain facts, like SdlPostTier: the device
++// supplies the measurements, this says what step runs.  A window is one
++// evaluation (the caller evaluates every few hundred frames); the dwell
++// keeps steps from flapping inside a single fight.
++namespace SdlQualityGovernor
++{
++	enum Step
++	{
++		STEP_FULL = 0,			///< post tier as decided, render scale as chosen
++		STEP_POST_REDUCED = 1,	///< post tier forced reduced
++		STEP_POST_OFF = 2,		///< post chain off
++		STEP_RENDER_75 = 3,		///< post off, next display mode renders at 75%
++		STEP_COUNT = 4
++	};
++
++	struct State
++	{
++		int step;
++		int windows_since_change;	///< evaluations since the step last moved
++		int headroom_windows;		///< consecutive evaluations with room to spare
++	};
++
++	inline State Initial_State()
++	{
++		State state;
++		state.step = STEP_FULL;
++		state.windows_since_change = 0;
++		state.headroom_windows = 0;
++		return state;
++	}
++
++	// work_p95_ms: the frame's own work (present wait excluded) at p95 over
++	// the window.  budget_ms: one refresh interval of the panel in use.
++	// Returns the step to run now (state.step, possibly moved).
++	inline int Evaluate(State &state, double work_p95_ms, double budget_ms)
++	{
++		if (budget_ms <= 0.0)
++			return state.step;
++		++state.windows_since_change;
++
++		const double over = work_p95_ms / budget_ms;
++		if (over > 1.15)
++		{
++			state.headroom_windows = 0;
++			// One step per two windows: a step's effect must be measured
++			// before the next is spent.
++			if (state.windows_since_change >= 2 && state.step < STEP_COUNT - 1)
++			{
++				++state.step;
++				state.windows_since_change = 0;
++			}
++			return state.step;
++		}
++		if (over < 0.55)
++		{
++			++state.headroom_windows;
++			// Quality returns slowly: three quiet windows and a dwell,
++			// so the step up is earned by a scene that stays light.
++			if (state.headroom_windows >= 3 && state.windows_since_change >= 3 && state.step > STEP_FULL)
++			{
++				--state.step;
++				state.windows_since_change = 0;
++				state.headroom_windows = 0;
++			}
++			return state.step;
++		}
++		state.headroom_windows = 0;
++		return state.step;
++	}
++}
 diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
 index d59c0c6..3b6370d 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
