@@ -403,6 +403,143 @@ jobs:
           grep -q "SortableOpaque" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
           grep -q "BatchDrawLimit(16384)" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
           grep -q "MemoBase" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp"
+          # c13 (1.31.4 defect fixes): the DRS recompose relayouts the
+          # HUD (bar buttons vanished on resolution steps), in-game
+          # TextLanguage also writes Registry Language (Arabic picked
+          # in-game never took effect), composed-size log after clamp.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c13-fixes.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c13-fixes.patch"
+          grep -q "notifyResolutionChange" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "writeRegistryFile" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp"
+          # c14 (1.31.4 ASTC): DXT textures transcode to ASTC on BC-less
+          # GPUs instead of CPU-expanding to RGBA8 (overlay DDS set
+          # 300-390MB RAM -> ~35MB), hash-keyed disk cache. GX_ASTC=0 off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c14-astc.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c14-astc.patch"
+          grep -q "ZH_ASTC_TRANSCODE" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          grep -q "Astc_Convert_Level" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp"
+          # c15 (1.31.4 instancing): device-level instanced draws via a
+          # per-instance storage buffer (192B records); issued draws
+          # counted for [bench]. ZH_GPU_INSTANCING=0 off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c15-instancing.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c15-instancing.patch"
+          grep -q "InstancedMatrices" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp"
+          grep -q "InstancedMembers" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          grep -q "num_storage_buffers" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sdl3shadercompile.cpp"
+          # c16 (1.31.4 pacing): presents held to a steady refresh
+          # phase (ends 8ms-then-25ms judder). GX_PACING=0 off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c16-pacing.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c16-pacing.patch"
+          grep -q "GX_PACING" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp"
+          # c17 (1.31.4 refresh): request the panel's fastest display
+          # mode (120Hz phones were budgeted and paced at 60Hz).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c17-refresh.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c17-refresh.patch"
+          grep -q "GX_REFRESH" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "SDL_SetWindowFullscreenMode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          # c23 (1.31.4 Arabic art): languages without a retail art set
+          # (arabic/turkish/ukrainian) are served the english ZH
+          # localized art before the generic base-game art (Arabic
+          # menus looked "classic" from the fallback).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c23-artfallback.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c23-artfallback.patch"
+          grep -q "Data/english/Art/W3D/" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DFileSystem.cpp"
+          # c29 (1.31.4 star fix): scheme button images re-resolved by
+          # name at scheme-init (parse-time pointers reached draw time
+          # NULL on device; star/options/minimize plates blank).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c29-starfix.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c29-starfix.patch"
+          grep -q "parseSchemeMappedImage" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp"
+          grep -q "resolved at init" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp"
+          # c18 (1.31.4 GPU culling): indirect multi-draw submission +
+          # compute frustum culling of instance records (208B with
+          # bounds), fallback ladder to c15. gx-nocull.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c18-culling.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c18-culling.patch"
+          grep -q "InstancedCulled" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp"
+          grep -q "gx-nocull.flag" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          # c19 (1.31.4 constant split): SRP-Batcher-style split of the
+          # 1024B vertex block into draw/material/frame cbuffers;
+          # cull params move to b3 under split. gx-noconstsplit.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c19-constsplit.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c19-constsplit.patch"
+          grep -q "SplitConstants" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp"
+          grep -q "Sdl_Split_Vertex_Constants" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlConstants.h"
+          # c20 (1.31.4 FP16): min16float colour math in combiner
+          # fragment shaders on Mali (alpha + fog factor stay FP32).
+          # gx-nofp16.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c20-fp16.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c20-fp16.patch"
+          grep -q "HalfPrecision" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffshader.cpp"
+          grep -q "gx-nofp16.flag" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp"
+          # c21 (1.31.4 warm-up): pipelines + textures built inside
+          # the load (discarded scene renders + texture sweep, 20s
+          # budget) so first-battle hitches vanish. gx-nowarmup.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c21-warmup.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c21-warmup.patch"
+          grep -q "Discard_Frame" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "\[warmup\]" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp"
+          # c27 (1.31.4 native opt): ThinLTO + gc-sections/ICF + hidden
+          # visibility + A75 scheduling + NEON particle integration;
+          # export surface pinned by Main/rfx_game.exports.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c27-buildopt.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c27-buildopt.patch"
+          grep -q "ZH_NATIVE_OPT" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          test -f "$SRC/GeneralsMD/Code/Main/rfx_game.exports"
+          # c25 (1.31.4 frame generation): transform-interpolated
+          # generated pictures as a governor step (STEP_FRAMEGEN),
+          # turret blending, framegen census. gx-noframegen.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c25-framegen.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c25-framegen.patch"
+          grep -q "STEP_FRAMEGEN" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h"
+          grep -q "FrameGen_Replay_Scene" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "Sdl_FrameGen_Enabled" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
+          grep -q "gx-noframegen.flag" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
+          # c30 (1.31.4 log mirror): SDL GPU log mirrored to stderr so
+          # the run log proves the chosen present mode (FIFO_RELAXED).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c30-logmirror.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c30-logmirror.patch"
+          grep -q "SDL GPU log" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          # c26 (1.31.4 parallel recording): draw resolution and
+          # recording fork across worker lanes, merged in sequence
+          # order; hash parity self-check. gx-noparrecord.flag off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c26-parrecord.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c26-parrecord.patch"
+          grep -q "Sdl_Merge_Sink_Draw" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlBatchArenas.cpp"
+          grep -q "Capture_Draw_Intent" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9ParRecord.cpp"
+          grep -q "Sdl_Batch_Logical_Hash" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlBatchArenas.cpp"
+          grep -q "ZH_PARRECORD" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9ParRecord.cpp"
+          # c28 (1.31.4 shadow cache + TBDR): static casters cached in
+          # a persistent map, half-rate dynamics, attachment load/store
+          # discards proven unread. gx-noshadowcache/gx-notbdr off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c28-shadow.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c28-shadow.patch"
+          grep -q "Analyse_Pass_Ops" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          grep -q "Sun_Shadow_Static_Target" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameSunShadow.cpp"
+          grep -q "TwoMapShadow" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffshader.h"
+          grep -q "Begin_Sun_Shadow_Static" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp"
+          grep -q "CASTER_STATIC" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp"
+          # c24 (1.31.4 GPU skinning + anim LOD + impostors): rigid
+          # skins deform in the vertex program, distant animation
+          # poses at tier rates, far infantry becomes billboards.
+          # gx-nogpuskin/gx-noanimlod/gx-noimpostor/gx-noproxy off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c24-skinning.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c24-skinning.patch"
+          grep -q "SdlBones" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp"
+          grep -q "ZH_GPU_SKIN" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Skin.cpp"
+          grep -q "BoneOffset" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          # c22 (1.31.4 parallel logic): INITIAL/PHYSICS/NORMAL
+          # sleepy phases fork across workers against a phase-start
+          # snapshot, cross-effects outboxed and applied in heap
+          # order; per-object RNG streams. Defaults OFF pending CRC
+          # evidence; gx-parallel.flag opts in, gx-noparallel off.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c22-parallel.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c22-parallel.patch"
+          grep -q "runParallelSleepyPhase" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp"
+          grep -q "parallelSafe" "$SRC/GeneralsMD/Code/GameEngine/Include/GameLogic/Module/UpdateModule.h"
+          grep -q "gx-parallel.flag" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/ParallelLogic.cpp"
+          grep -q "parallel_crc_check" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          grep -q "test_parallel_logic" "$SRC/GeneralsMD/Code/Tests/test_gameengine.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
@@ -747,7 +884,7 @@ jobs:
           mkdir -p "$PWD/host-tools"
           c++ -O2 -std=c++17 "$SRC/GeneralsMD/Code/Tools/fingerprint/build_fingerprint.cpp" -o "$PWD/host-tools/build_fingerprint"
           export PATH="$PWD/host-tools:$PATH"
-          cmake -S "$SRC/GeneralsMD/Code" -B "$PWD/rfx-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake -S "$SRC/GeneralsMD/Code" -B "$PWD/rfx-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DZH_NATIVE_OPT=ON -DZH_MCPU_FULL=OFF
           cmake --build "$PWD/rfx-build" --target sdl_gpu_frame_selfcheck -j"$(nproc)"
           # v1.29: build-only gate -- the selfcheck is asserted here
           # and never copied into the package (no libmainrfx.so ships).
@@ -770,6 +907,14 @@ jobs:
           ccache --show-stats
           cp "$PWD/rfx-build/librfx_game.so" "${GITHUB_WORKSPACE}/libmainrfxgame.so"
           "$NM" -D "${GITHUB_WORKSPACE}/libmainrfxgame.so" > "${RUNNER_TEMP}/rfxgame-dynsym.txt"
+          # (1.31.4) Native-opt export gate: the version script
+          # (Main/rfx_game.exports) + --gc-sections must keep exactly
+          # the surface SDLActivity resolves by name.  JNI_OnLoad and
+          # the Java_* natives are load-time roots; if either vanishes
+          # the app dies before a line of game code runs, so fail here.
+          grep -q " T JNI_OnLoad" "${RUNNER_TEMP}/rfxgame-dynsym.txt"
+          grep -q " T Java_" "${RUNNER_TEMP}/rfxgame-dynsym.txt"
+          echo "Native-opt export surface:"; grep " T " "${RUNNER_TEMP}/rfxgame-dynsym.txt" | wc -l
           grep -q " T SDL_main" "${RUNNER_TEMP}/rfxgame-dynsym.txt"
           strings "${GITHUB_WORKSPACE}/libmainrfxgame.so" > "${RUNNER_TEMP}/rfxgame-strings.txt"
           grep -q "org/libsdl/apprfx/SDLActivity" "${RUNNER_TEMP}/rfxgame-strings.txt"
