@@ -600,16 +600,23 @@ jobs:
           ! grep -q "^SAGE_HIGH_FPS_SIM:BOOL=ON" build/${{ env.PRESET }}/CMakeCache.txt
           ! grep -q "REFORGED_60_STEPS" build/${{ env.PRESET }}/CMakeCache.txt
 
-      # Target list is the v1 local build's (build-apk.sh). Since v1.13
-      # neither engine output is packaged -- the build exists because the
-      # packaging script and the shared-library staging (DXVK, hooks,
-      # SDL3, OpenAL, GameSpy) read this build tree.
-      - name: Build engines (libmain.so + libgenerals.so) + DXVK + hooks
+      # Speed round (2026-12-03): the host engines z_generals/g_generals
+      # are NOT built anymore. GX_OMIT_HOST_ENGINES keeps them out of the
+      # APK and the packaging script (with our patch) never reads them;
+      # what it stages from this tree is the runtime libraries below.
+      # Building two full game engines just to discard them was the
+      # largest single cost in this step. The gate in "Verify artifacts"
+      # asserts every staged library exists, so a missing target fails
+      # here, not at packaging.
+      - name: Build staging libraries (DXVK + hooks + runtime libs)
         run: |
           set -o pipefail
           mkdir -p logs
-          cmake --build build/${{ env.PRESET }} --target z_generals g_generals dxvk_d3d8_install \
-            main_hook file_redirect_hook gsl_alloc_hook hook_impl -- -k 0 2>&1 | tee logs/build_android.log
+          ccache --zero-stats
+          cmake --build build/${{ env.PRESET }} --target dxvk_d3d8_install \
+            main_hook file_redirect_hook gsl_alloc_hook hook_impl \
+            SDL3-shared SDL3_image-shared OpenAL gamespy adrenotools \
+            -- -k 0 2>&1 | tee logs/build_android.log
           ccache --show-stats
 
       # (v1.16: no second engine pass exists. The v1.10-v1.15 standard
@@ -620,15 +627,23 @@ jobs:
           set -euo pipefail
           READELF="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
           [ -x "$READELF" ] || { echo "::error::llvm-readelf not found under ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"; exit 1; }
-          for lib in "build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so" \
-                     "build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so"; do
-            [ -f "$lib" ] || { echo "::error::$lib not found"; exit 1; }
+          # Speed round: the host engines are no longer built (see the
+          # staging build step). Gate instead on every library the
+          # packaging script stages from this tree (its
+          # RUNTIME_LIB_CANDIDATES + adrenotools hooks + SDL3), each
+          # confirmed AArch64 (capture-first, run #9 lesson).
+          for lib in "build/${{ env.PRESET }}/_deps/sdl3-build/libSDL3.so" \
+                     "build/${{ env.PRESET }}/_deps/sdl3_image-build/libSDL3_image.so" \
+                     "build/${{ env.PRESET }}/_deps/openal_soft-build/libopenal.so" \
+                     "build/${{ env.PRESET }}/libgamespy.so" \
+                     "build/${{ env.PRESET }}/_deps/adrenotools-build/libadrenotools.so" \
+                     "build/${{ env.PRESET }}/_deps/adrenotools-build/src/hook/libmain_hook.so" \
+                     "build/${{ env.PRESET }}/_deps/adrenotools-build/src/hook/libfile_redirect_hook.so" \
+                     "build/${{ env.PRESET }}/_deps/adrenotools-build/src/hook/libgsl_alloc_hook.so" \
+                     "build/${{ env.PRESET }}/_deps/adrenotools-build/src/hook/libhook_impl.so"; do
+            [ -f "$lib" ] || { echo "::error::staged library $lib not found"; exit 1; }
             OK=0
             for attempt in 1 2 3 4 5; do
-              # Capture first, grep the capture (run #9 lesson): the old
-              # `readelf 2>/dev/null | grep -q` form discarded readelf's
-              # stderr and its header alike, so a failure explained
-              # nothing. A failed attempt now prints the full output.
               if HDR="$("$READELF" -h "$lib" 2>&1)" && echo "$HDR" | grep -qE "Machine:.*AArch64"; then OK=1; break; fi
               echo "readelf attempt ${attempt} on $lib did not confirm AArch64; full output was:"
               echo "$HDR"
@@ -647,7 +662,7 @@ jobs:
           done
           strings "build/${{ env.PRESET }}/libdxvk_d3d9.so" | grep -q "SDL3 WSI:" || {
             echo "::error::libdxvk_d3d9.so built without SDL3 WSI"; exit 1; }
-          echo "Artifacts verified: DXVK with SDL3 WSI; base libmain.so + libgenerals.so built for dependency staging only (not packaged). v1.20: no play engine is built or packaged."
+          echo "Artifacts verified: DXVK with SDL3 WSI; staging libraries present and AArch64 (host engines not built since the speed round; the only play engine is libmainrfxgame.so from the rfx build)."
 
       # Strip list is the v1 local build's (build-apk.sh): upstream's list
       # plus libgenerals.so. DXVK libraries are deliberately NOT stripped
@@ -693,6 +708,7 @@ jobs:
           # GameSpy PIC force). Locally proven 2026-11-19: the whole
           # game compiles and links, SDL_main exported.
           cmake --build "$PWD/rfx-build" --target rfx_game -j"$(nproc)"
+          ccache --show-stats
           cp "$PWD/rfx-build/librfx_game.so" "${GITHUB_WORKSPACE}/libmainrfxgame.so"
           "$NM" -D "${GITHUB_WORKSPACE}/libmainrfxgame.so" > "${RUNNER_TEMP}/rfxgame-dynsym.txt"
           grep -q " T SDL_main" "${RUNNER_TEMP}/rfxgame-dynsym.txt"
@@ -744,9 +760,7 @@ jobs:
       - name: Strip debug symbols
         run: |
           STRIP="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)"
-          for lib in "build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so" \
-                     "build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so" \
-                     "build/${{ env.PRESET }}/_deps/sdl3-build/libSDL3.so" \
+          for lib in "build/${{ env.PRESET }}/_deps/sdl3-build/libSDL3.so" \
                      "build/${{ env.PRESET }}/_deps/sdl3_image-build/libSDL3_image.so" \
                      "build/${{ env.PRESET }}/_deps/openal_soft-build/libopenal.so" \
                      "build/${{ env.PRESET }}/libgamespy.so" \
