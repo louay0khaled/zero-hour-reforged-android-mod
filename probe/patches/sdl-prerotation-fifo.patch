@@ -1,0 +1,69 @@
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 330bb1a..3caefeb 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -4725,6 +4725,33 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
+         swapchainSupportDetails.capabilities.maxImageExtent.height);
+ #endif
+ 
++#ifdef SDL_PLATFORM_ANDROID
++    /* Pre-rotation (Zero Hour Reforged c9): when the surface's current
++     * transform rotates 90/270, create the swapchain in the rotated
++     * (native) extent and report preTransform = currentTransform, so
++     * the compositor does no rotation. The app sees portrait swapchain
++     * dimensions and rotates its final present pass. Opt out with
++     * GX_SDL_PREROTATE=0. */
++    VkSurfaceTransformFlagBitsKHR gxPreTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++    {
++        const VkSurfaceTransformFlagBitsKHR transform = swapchainSupportDetails.capabilities.currentTransform;
++        const char *optOut = SDL_getenv("GX_SDL_PREROTATE");
++        if ((optOut == NULL || SDL_strcmp(optOut, "0") != 0) &&
++            (transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) &&
++            (swapchainSupportDetails.capabilities.supportedTransforms & transform) != 0) {
++            const Uint32 rotatedWidth = windowData->height;
++            const Uint32 rotatedHeight = windowData->width;
++            windowData->width = SDL_clamp(rotatedWidth,
++                swapchainSupportDetails.capabilities.minImageExtent.height,
++                swapchainSupportDetails.capabilities.maxImageExtent.height);
++            windowData->height = SDL_clamp(rotatedHeight,
++                swapchainSupportDetails.capabilities.minImageExtent.width,
++                swapchainSupportDetails.capabilities.maxImageExtent.width);
++            gxPreTransform = transform;
++        }
++    }
++#endif
++
+     if (swapchainSupportDetails.capabilities.maxImageCount > 0 &&
+         requestedImageCount > swapchainSupportDetails.capabilities.maxImageCount) {
+         requestedImageCount = swapchainSupportDetails.capabilities.maxImageCount;
+@@ -4780,12 +4807,29 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
+     swapchainCreateInfo.queueFamilyIndexCount = 0;
+     swapchainCreateInfo.pQueueFamilyIndices = NULL;
+ #ifdef SDL_PLATFORM_ANDROID
+-    swapchainCreateInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++    swapchainCreateInfo.preTransform = gxPreTransform;
+ #else
+     swapchainCreateInfo.preTransform = swapchainSupportDetails.capabilities.currentTransform;
+ #endif
+     swapchainCreateInfo.compositeAlpha = compositeAlphaFlag;
++    /* FIFO_RELAXED fallback (Zero Hour Reforged): many Android/Mali
++     * surfaces expose no MAILBOX, so plain FIFO quantizes any frame
++     * over one refresh to half rate (60 -> 30). FIFO_RELAXED shows a
++     * late frame immediately instead of holding it a whole extra
++     * refresh, degrading gracefully; on-time frames still vsync.
++     * Opt out with GX_FIFO_RELAXED=0. */
+     swapchainCreateInfo.presentMode = SDLToVK_PresentMode[windowData->presentMode];
++    if (swapchainCreateInfo.presentMode == VK_PRESENT_MODE_FIFO_KHR &&
++        VULKAN_INTERNAL_VerifySwapPresentMode(
++            VK_PRESENT_MODE_FIFO_RELAXED_KHR,
++            swapchainSupportDetails.presentModes,
++            swapchainSupportDetails.presentModesLength)) {
++        const char *gxOptOut = SDL_getenv("GX_FIFO_RELAXED");
++        if (gxOptOut == NULL || SDL_strcmp(gxOptOut, "0") != 0) {
++            swapchainCreateInfo.presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
++            SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "swapchain present mode: FIFO_RELAXED (GX_FIFO_RELAXED)");
++        }
++    }
+     swapchainCreateInfo.clipped = VK_TRUE;
+     // The old swapchain could belong to a surface that no longer exists due to app switching.
+     swapchainCreateInfo.oldSwapchain = windowData->needsSurfaceRecreate ? (VkSwapchainKHR)0 : windowData->swapchain;

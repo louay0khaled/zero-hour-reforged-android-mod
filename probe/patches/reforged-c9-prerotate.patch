@@ -1,0 +1,211 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 3bbe686..9f1b5ad 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -97,6 +97,43 @@ static const char GAMMA_PIXEL_HLSL[] =
+ 	"	return float4(entry(colour.r, 0), entry(colour.g, 1), entry(colour.b, 2), colour.a);\n"
+ 	"}\n";
+ 
++// Pre-rotation present (c9): the same fullscreen triangle, but the UVs
++// are rotated so a landscape back buffer lands correctly in a portrait
++// swapchain whose preTransform is ROTATE_90 / ROTATE_270. ROTATE_90: the
++// presentation engine rotates the image 90 degrees clockwise, so the
++// fragment at image uv samples the frame at (1 - uv.y, uv.x).
++static const char GAMMA_ROTATE90_VERTEX_HLSL[] =
++	"struct Output\n"
++	"{\n"
++	"\tfloat4 Position : SV_Position;\n"
++	"\t[[vk::location(0)]] float2 Uv : TEXCOORD0;\n"
++	"};\n"
++	"Output main(uint id : SV_VertexID)\n"
++	"{\n"
++	"\tOutput output;\n"
++	"\tfloat2 corner = float2(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0);\n"
++	"\toutput.Position = float4(corner, 0.0, 1.0);\n"
++	"\tfloat2 uv = float2(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);\n"
++	"\toutput.Uv = float2(1.0 - uv.y, uv.x);\n"
++	"\treturn output;\n"
++	"}\n";
++
++static const char GAMMA_ROTATE270_VERTEX_HLSL[] =
++	"struct Output\n"
++	"{\n"
++	"\tfloat4 Position : SV_Position;\n"
++	"\t[[vk::location(0)]] float2 Uv : TEXCOORD0;\n"
++	"};\n"
++	"Output main(uint id : SV_VertexID)\n"
++	"{\n"
++	"\tOutput output;\n"
++	"\tfloat2 corner = float2(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0);\n"
++	"\toutput.Position = float4(corner, 0.0, 1.0);\n"
++	"\tfloat2 uv = float2(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);\n"
++	"\toutput.Uv = float2(uv.y, 1.0 - uv.x);\n"
++	"\treturn output;\n"
++	"}\n";
++
+ // A separate colour-only pass avoids both read/write attachment feedback and backend-specific
+ // depth/stencil copy restrictions. Point sampling preserves object edges and the original depth.
+ static const char SCENE_DEPTH_PIXEL_HLSL[] =
+@@ -1951,6 +1988,12 @@ SdlGpuFrame::SdlGpuFrame() :
+ 	GammaPixel(NULL),
+ 	GammaPipeline(NULL),
+ 	GammaPipelineFormat(SDL_GPU_TEXTUREFORMAT_INVALID),
++	GammaRotate90Vertex(NULL),
++	GammaRotate270Vertex(NULL),
++	GammaRotatePipeline(NULL),
++	GammaRotatePipelineFormat(SDL_GPU_TEXTUREFORMAT_INVALID),
++	GammaRotatePipelineMode(0),
++	PresentRotateMode(-2),
+ 	RampTexture(NULL),
+ 	PointSampler(NULL),
+ 	UploadedRampValid(false),
+@@ -2145,6 +2188,9 @@ SdlGpuFrame::~SdlGpuFrame()
+ 	if (Transfer != NULL) SDL_ReleaseGPUTransferBuffer(GpuDevice, Transfer);
+ 	if (GammaPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, GammaPipeline);
+ 	if (GammaVertex != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaVertex);
++	if (GammaRotatePipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, GammaRotatePipeline);
++	if (GammaRotate90Vertex != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaRotate90Vertex);
++	if (GammaRotate270Vertex != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaRotate270Vertex);
+ 	if (GammaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaPixel);
+ 	if (RampTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, RampTexture);
+ 	if (PointSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PointSampler);
+@@ -3356,6 +3402,74 @@ void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int
+ 	AcquireMs = 0.0;
+ }
+ 
++int SdlGpuFrame::Present_Rotate_Mode(unsigned int width, unsigned int height)
++{
++	if (PresentRotateMode == -2) {
++		PresentRotateMode = -1;
++		const char *env = getenv("GX_PRESENT_ROTATE");
++		if (env != NULL) {
++			if (strcmp(env, "0") == 0) PresentRotateMode = 0;
++			else if (strcmp(env, "90") == 0) PresentRotateMode = 90;
++			else if (strcmp(env, "270") == 0) PresentRotateMode = 270;
++		}
++		fprintf(stderr, "SdlGpuFrame: present rotation mode %d (GX_PRESENT_ROTATE)\n", PresentRotateMode);
++	}
++	if (PresentRotateMode >= 0) return PresentRotateMode;
++	// Auto: a portrait swapchain against a landscape back buffer means
++	// SDL pre-rotated (preTransform = currentTransform); the panel's
++	// landscape is ROTATE_90 on natural-portrait phones.
++	if (width == BackHeight && height == BackWidth && width != BackWidth) return 90;
++	return 0;
++}
++
++SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Rotate_Pipeline(unsigned int format, int mode)
++{
++	if (GammaRotatePipeline != NULL && GammaRotatePipelineFormat == format && GammaRotatePipelineMode == mode) {
++		return GammaRotatePipeline;
++	}
++	std::string log;
++	SDL_GPUShader **vertexSlot = mode == 270 ? &GammaRotate270Vertex : &GammaRotate90Vertex;
++	if (*vertexSlot == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(mode == 270 ? GAMMA_ROTATE270_VERTEX_HLSL : GAMMA_ROTATE90_VERTEX_HLSL, true, spirv, log)
++			|| (*vertexSlot = SDL3_Create_Shader(GpuDevice, spirv, true, log)) == NULL) {
++			fprintf(stderr, "SdlGpuFrame: the rotated present pass's vertex program: %s\n", log.c_str());
++			return NULL;
++		}
++	}
++	if (GammaPixel == NULL) {
++		std::vector<unsigned char> spirv;
++		if (!SDL3_Compile_HLSL_To_SPIRV(GAMMA_PIXEL_HLSL, false, spirv, log)
++			|| (GammaPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
++			fprintf(stderr, "SdlGpuFrame: the gamma pass's pixel program: %s\n", log.c_str());
++			return NULL;
++		}
++	}
++	if (GammaRotatePipeline != NULL) {
++		SDL_ReleaseGPUGraphicsPipeline(GpuDevice, GammaRotatePipeline);
++		GammaRotatePipeline = NULL;
++	}
++	SDL_GPUColorTargetDescription target;
++	SDL_zero(target);
++	target.format = (SDL_GPUTextureFormat)format;
++	SDL_GPUGraphicsPipelineCreateInfo info;
++	SDL_zero(info);
++	info.vertex_shader = *vertexSlot;
++	info.fragment_shader = GammaPixel;
++	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++	info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
++	info.target_info.color_target_descriptions = &target;
++	info.target_info.num_color_targets = 1;
++	GammaRotatePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++	GammaRotatePipelineFormat = format;
++	GammaRotatePipelineMode = mode;
++	if (GammaRotatePipeline == NULL) {
++		fprintf(stderr, "SdlGpuFrame: the rotated present pass's pipeline: %s\n", SDL_GetError());
++	}
++	return GammaRotatePipeline;
++}
++
+ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ {
+ 	if (GammaPipeline != NULL && GammaPipelineFormat == format) {
+@@ -3501,6 +3615,35 @@ void SdlGpuFrame::Finish_Ramp_Upload(bool submitted)
+ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture * target, unsigned int width,
+ 	unsigned int height, unsigned int format, const uint16_t (*ramp)[256])
+ {
++	const int rotate = Present_Rotate_Mode(width, height);
++	if (rotate != 0) {
++		// Pre-rotated swapchain: a blit cannot rotate, so the gamma
++		// shader pass carries the rotation (identity ramps upload as
++		// themselves; the pass is then a plain rotated copy).
++		SDL_GPUGraphicsPipeline * pipeline = Gamma_Rotate_Pipeline(format, rotate);
++		if (pipeline == NULL || !Upload_Ramp(commands, ramp)) {
++			return false;
++		}
++		SDL_GPUColorTargetInfo colour;
++		SDL_zero(colour);
++		colour.texture = target;
++		colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
++		colour.store_op = SDL_GPU_STOREOP_STORE;
++		SDL_GPURenderPass * pass = SDL_BeginGPURenderPass(commands, &colour, 1, NULL);
++		if (pass == NULL) {
++			return false;
++		}
++		SDL_BindGPUGraphicsPipeline(pass, pipeline);
++		SDL_GPUTextureSamplerBinding bindings[2];
++		bindings[0].texture = BackBuffer;
++		bindings[0].sampler = PostSampler != NULL ? PostSampler : PointSampler;
++		bindings[1].texture = RampTexture;
++		bindings[1].sampler = PointSampler;
++		SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
++		SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
++		SDL_EndGPURenderPass(pass);
++		return true;
++	}
+ 	if (Sdl_Gamma_Is_Identity(ramp)) {
+ 		SDL_GPUBlitInfo blit;
+ 		SDL_zero(blit);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index b617843..de65370 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -568,6 +568,8 @@ private:
+ 	bool Present_Into(struct SDL_GPUCommandBuffer * commands, SDL_GPUTexture * target, unsigned int width,
+ 		unsigned int height, unsigned int format, const uint16_t (*ramp)[256]);
+ 	SDL_GPUGraphicsPipeline * Gamma_Pipeline(unsigned int format);
++	SDL_GPUGraphicsPipeline * Gamma_Rotate_Pipeline(unsigned int format, int mode);
++	int Present_Rotate_Mode(unsigned int width, unsigned int height);
+ 	bool Upload_Ramp(struct SDL_GPUCommandBuffer * commands, const uint16_t (*ramp)[256]);
+ 	void Finish_Ramp_Upload(bool submitted);
+ 
+@@ -944,6 +946,15 @@ private:
+ 	SDL_GPUShader * GammaPixel;
+ 	SDL_GPUGraphicsPipeline * GammaPipeline;
+ 	unsigned int GammaPipelineFormat;
++	// Pre-rotation present (c9): rotated variants of the gamma pass, used
++	// when the swapchain arrives portrait against a landscape back buffer
++	// (SDL preTransform = currentTransform). Mode: 0 none, 90, 270.
++	SDL_GPUShader * GammaRotate90Vertex;
++	SDL_GPUShader * GammaRotate270Vertex;
++	SDL_GPUGraphicsPipeline * GammaRotatePipeline;
++	unsigned int GammaRotatePipelineFormat;
++	int GammaRotatePipelineMode;
++	int PresentRotateMode;	///< cached GX_PRESENT_ROTATE: -1 auto, 0 off, 90, 270
+ 	SDL_GPUTexture * RampTexture;		///< 256 x 1, the three ramps in R, G and B
+ 	SDL_GPUSampler * PointSampler;
+ 	uint16_t UploadedRamp[3][256];	///< raw channels: compare before packing or allocating

@@ -1,0 +1,94 @@
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
+index 352a7de..c11388e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp
+@@ -2692,6 +2692,19 @@ void ControlBar::placeInPanel( GameWindow *win, Int panel,
+ 	}
+ 
+ 	newX += shiftX;
++
++	// (1.31.3) Safety clamp: a bar window never leaves the HUD area.  The
++	// panel transform already lands every recovered rect inside it; this
++	// only bites if a future recovery anomaly would push one off-screen
++	// (the 1.31.2 radar/star displacement), turning a vanished window
++	// into a merely misplaced one.
++	{
++		const IRegion2D area = controlBarArea( dispW, dispH );
++		if( newW <= area.width() )
++			newX = MAX( area.lo.x, MIN( newX, area.hi.x - newW ) );
++		newY = MAX( 0, MIN( newY, (Int)dispH - newH ) );
++	}
++
+ 	if( plate && strcmp( shortName, "MoneyDisplay" ) == 0 )
+ 		newY += REAL_TO_INT_FLOOR( plate->readoutShiftY * s );
+ 	if( plate && strcmp( shortName, "PowerWindow" ) == 0 )
+@@ -3135,7 +3148,9 @@ void ControlBar::fitRadarToMap( Bool fromLayout )
+ 	IRegion2D squareOuter;
+ 	ControlBarSchemeManager::radarFrameRect( frame, square, &squareOuter );
+ 	IRegion2D fit;
+-	fit.lo.x = square.lo.x;
++	// (1.31.3) The framed path clamps to the HUD area like fitSquareRadar
++	// does: a displaced frame must not carry the radar off-screen.
++	fit.lo.x = MAX( square.lo.x, displayHudArea().lo.x );
+ 	fit.lo.y = MAX( square.lo.y, box[ RADAR_FIT_BLOCK ].lo.y + square.lo.y - squareOuter.lo.y );
+ 	fit.hi.y = square.hi.y;
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+index db69f63..b6efbc6 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+@@ -602,16 +602,18 @@ static void placeSchemeWindow( GameWindow *win, const ICoord2D& ul, const ICoord
+ 	Int y = ul.y * resMultiplier.y - parY;
+ 	Int w = ( lr.x - ul.x ) * resMultiplier.x + COMMAND_BAR_SIZE_OFFSET;
+ 	Int h = ( lr.y - ul.y ) * resMultiplier.y + COMMAND_BAR_SIZE_OFFSET;
+-	const GXUiScale::Transform &t = GXUiScale::forLayout( "ControlBar.wnd" );
+-	if( t.active )
+-	{
+-		const Real ax = ul.x * resMultiplier.x, ay = ul.y * resMultiplier.y;
+-		const Real bx = lr.x * resMultiplier.x, by = lr.y * resMultiplier.y;
+-		x = (Int)( t.mapX( ax ) + 0.5f ) - parX;
+-		y = (Int)( t.mapY( ay ) + 0.5f ) - parY;
+-		w = (Int)( t.mapX( bx ) - t.mapX( ax ) + 0.5f ) + COMMAND_BAR_SIZE_OFFSET;
+-		h = (Int)( t.mapY( by ) - t.mapY( ay ) + 0.5f ) + COMMAND_BAR_SIZE_OFFSET;
+-	}
++	// (1.31.3) No GXUiScale mapping here.  The 1.30.23 mapping ran scheme
++	// windows through the bar's centred-growth transform, but the bar's
++	// rects are self-placed and never mapped by it (GXUiScale.cpp: "The
++	// bar's rects are self-placed (never mapped here)"), and layoutPanels
++	// -- which scheme init runs last -- re-derives each window's design
++	// rect assuming pure loader-stretched space.  The mapping broke that
++	// invariant, so growth was applied twice (once centred, once
++	// panel-anchored): at 1640x720/growth 1.28 the radar landed 225px
++	// off the left edge, money and power floated above their painted
++	// slots, and ButtonGeneral sat entirely off-screen right (device
++	// test 2026-12-03).  Left in loader space, layoutPanels applies the
++	// growth exactly once and every scheme window lands in its slot.
+ 	win->winSetPosition( x, y );
+ 	win->winSetSize( w, h );
+ }
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
+index 788f86a..e7c9679 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp
+@@ -556,6 +556,21 @@ static void analyzeLayout( const Rule *rule, const char *layoutFile, const char
+ 				// the resting layouts and the army-column squeeze read, and the
+ 				// squeeze clamps it back inside the screen (setControlBarLeftEdge).
+ 				axisAdd[ 0 ] = ( 1.0f - fit[ 0 ] ) * 0.5f;
++			// (1.31.3) The 1.30.19 plan, implemented: a layout resting on the
++			// bar (the general-powers columns) also stops above the placed
++			// top of the right tab band -- design y 434, the highest tab top
++			// across the plate sets, through the bar's own piece transform --
++			// so wrapped columns can never cover the star tab or the
++			// minimise tab, whatever width the pieces meet at.
++			if( restBottom >= 0.0f && rule->restsOn && strcmp( rule->restsOn, "ControlBar.wnd" ) == 0 && TheDisplay )
++			{
++				Real bsx, bsy, borigin;
++				ControlBarHudPieceTransform( ControlBar::CB_PANEL_RIGHT,
++					(Real)TheDisplay->getWidth(), (Real)TheDisplay->getHeight(), &bsx, &bsy, &borigin );
++				const Real tabTop = ( (Real)TheDisplay->getHeight()
++					- ( 600.0f - 434.0f ) * bsy ) / (Real)TheDisplay->getHeight() - 0.015f;
++				restBottom = fminf( restBottom, tabTop );
++			}
+ 			if( restBottom >= 0.0f )
+ 			{
+ 				// No clamp at the top: clamping there undid the whole shift for the power bar (its frame

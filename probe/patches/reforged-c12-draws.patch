@@ -1,0 +1,257 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+index 1b8453e..7f00ad4 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+@@ -1791,6 +1791,21 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		draw.FloatBlendFactor = true;
+ 		draw.BlendConstants[0] = draw.BlendConstants[1] = draw.BlendConstants[2] = additive_gain;
+ 		draw.BlendConstants[3] = 1;	}
++	// (1.31.3) Order-independent draws may be sorted by state at replay:
++	// depth test and write on, no blending, no stencil, no water blocks.
++	// Alpha-tested foliage qualifies (its discard is per-fragment and the
++	// depth write makes the result order-independent); anything blended,
++	// stencil-writing or water-driven keeps submission order.
++	draw.SortableOpaque = !states[D3DRS_ALPHABLENDENABLE]
++		&& !states[D3DRS_SEPARATEALPHABLENDENABLE]
++		&& states[D3DRS_ZWRITEENABLE]
++		&& states[D3DRS_ZENABLE] != D3DZB_FALSE
++		&& !states[D3DRS_STENCILENABLE]
++		&& draw.VertexWaterConstantsSize == 0
++		&& draw.PixelWaterConstantsSize[0] == 0
++		&& draw.PixelWaterConstantsSize[1] == 0
++		&& draw.PixelWaterConstantsSize[2] == 0
++		&& draw.InstanceCount <= 1;
+ 	Gpu->Record_Draw(draw);
+ 	if (combiner.ShadowReceiving) {
+ 		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 752605f..fbc5ed6 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -1854,7 +1854,7 @@ SdlGpuFrame::SdlGpuFrame() :
+ 	FlushesTotal(0),
+ 	FlushInFlightMost(0),
+ 	FlushWaits(0),
+-	BatchDrawLimit(2048),
++	BatchDrawLimit(16384),
+ 	DrawLimitFlushes(0),
+ 	OffscreenMs(0.0),
+ 	OffscreenPresents(false),
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index de65370..08bc23b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -124,6 +124,7 @@ struct SdlRecordedDraw
+ 	bool FloatBlendFactor = false;
+ 	float BlendConstants[4] = {};
+ 	uint32_t BlendFactor;				///< D3DCOLOR
++	bool SortableOpaque = false;	///< depth-tested+written, unblended, no stencil/water: order-independent (1.31.3 sorting)
+ };
+ 
+ struct SdlNativeDrawPacket { SdlTarget Target; SdlRecordedDraw Draw; const SdlNativeUniformBlock *Blocks; unsigned Count; };
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index f650b9c..a850627 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -25,6 +25,9 @@
+ 
+ #include <limits>
+ #include <cmath>
++#include <algorithm>
++#include <cstring>
++#include <cstdlib>
+ #include <exception>
+ #include <SDL3/SDL.h>
+ 
+@@ -569,8 +572,57 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 	uint32_t pushed_water_pixel[SdlRecordedDraw::WATER_PIXEL_BLOCKS];
+ 	memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
+ 
+-	for (size_t i = begin; i <= end; ++i) {
+-		const bool at_end = i == end;
++	// (1.31.3) Replay order: submission order, except that maximal runs of
++	// order-independent (SortableOpaque) draws on one target are stable-
++	// sorted by pipeline and texture state, so binds happen once per state
++	// instead of once per draw (scene order interleaves objects, ~3
++	// material passes each: 2,291 draws/frame on the owner's phone paid
++	// ~2,000 pipeline+sampler binds).  Blits, clears, rects and target
++	// changes partition the runs; nothing crosses them.  ZH_GPU_SORT=0
++	// restores pure submission order.
++	static const bool sort_enabled = [] {
++		const char *env = getenv("ZH_GPU_SORT");
++		return env == NULL || strcmp(env, "0") != 0;
++	}();
++	std::vector<size_t> order;
++	order.reserve(end - begin);
++	for (size_t i = begin; i < end; ++i)
++		order.push_back(i);
++	if (sort_enabled) {
++		auto sortable = [this](size_t ci) {
++			const Command &c = Commands[ci];
++			return c.IsDraw && Draws[c.Draw].SortableOpaque;
++		};
++		for (size_t seg = 0; seg < order.size(); ) {
++			if (!sortable(order[seg])) { ++seg; continue; }
++			size_t seg_end = seg + 1;
++			while (seg_end < order.size() && sortable(order[seg_end])
++				&& Commands[order[seg_end]].Target == Commands[order[seg]].Target)
++				++seg_end;
++			std::stable_sort(order.begin() + seg, order.begin() + seg_end,
++				[this](size_t a, size_t b) {
++					const SdlRecordedDraw &da = Draws[Commands[a].Draw];
++					const SdlRecordedDraw &db = Draws[Commands[b].Draw];
++					if (da.Pipeline != db.Pipeline) return da.Pipeline < db.Pipeline;
++					if (da.SamplerCount != db.SamplerCount) return da.SamplerCount < db.SamplerCount;
++					const int tex = memcmp(da.Textures, db.Textures, sizeof(da.Textures[0]) * da.SamplerCount);
++					if (tex != 0) return tex < 0;
++					const int sam = memcmp(da.Samplers, db.Samplers, sizeof(da.Samplers[0]) * da.SamplerCount);
++					if (sam != 0) return sam < 0;
++					if (da.VertexBuffer != db.VertexBuffer) return da.VertexBuffer < db.VertexBuffer;
++					if (da.VertexOffset != db.VertexOffset) return da.VertexOffset < db.VertexOffset;
++					if (da.IndexBuffer != db.IndexBuffer) return da.IndexBuffer < db.IndexBuffer;
++					if (da.IndexOffset != db.IndexOffset) return da.IndexOffset < db.IndexOffset;
++					if (da.VertexConstants != db.VertexConstants) return da.VertexConstants < db.VertexConstants;
++					return da.PixelConstants < db.PixelConstants;
++				});
++			seg = seg_end;
++		}
++	}
++
++	for (size_t pos = 0; pos <= order.size(); ++pos) {
++		const size_t i = pos < order.size() ? order[pos] : end;
++		const bool at_end = pos == order.size();
+ 		const Command * command = at_end ? NULL : &Commands[i];
+ 		const bool transfer = !at_end && (command->IsBlit || command->IsDepthSnapshot);
+ 		const bool whole_clear = !at_end && !command->IsDraw && !command->IsRect && !transfer;
+@@ -740,18 +792,55 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 				pushed_water_pixel[block]=draw.PixelWaterConstants[block];
+ 			}
+ 		}
++		// (1.31.3) Merge following draws that are state-identical and
++		// index/vertex-contiguous into this one: after sorting, terrain
++		// chunks and repeated models sit adjacent with the same constants
++		// block, so one draw call covers them all.
++		uint32_t merged_count = draw.Count;
++		if (sort_enabled && draw.SortableOpaque) {
++			while (pos + 1 < order.size()) {
++				const Command &next_cmd = Commands[order[pos + 1]];
++				if (!next_cmd.IsDraw || next_cmd.Target != command->Target)
++					break;
++				const SdlRecordedDraw &next = Draws[next_cmd.Draw];
++				if (!next.SortableOpaque
++					|| next.Pipeline != draw.Pipeline
++					|| next.VertexBuffer != draw.VertexBuffer || next.VertexOffset != draw.VertexOffset
++					|| next.IndexBuffer != draw.IndexBuffer || next.IndexOffset != draw.IndexOffset
++					|| next.IndexSize != draw.IndexSize || next.BaseVertex != draw.BaseVertex
++					|| next.InstanceCount != draw.InstanceCount
++					|| next.VertexConstants != draw.VertexConstants || next.VertexConstantsSize != draw.VertexConstantsSize
++					|| next.PixelConstants != draw.PixelConstants || next.PixelConstantsSize != draw.PixelConstantsSize
++					|| next.SamplerCount != draw.SamplerCount
++					|| memcmp(next.Textures, draw.Textures, sizeof(draw.Textures[0]) * draw.SamplerCount) != 0
++					|| memcmp(next.Samplers, draw.Samplers, sizeof(draw.Samplers[0]) * draw.SamplerCount) != 0
++					|| next.VertexStorageCount != draw.VertexStorageCount
++					|| memcmp(next.VertexStorageBuffers, draw.VertexStorageBuffers, sizeof(draw.VertexStorageBuffers[0]) * draw.VertexStorageCount) != 0
++					|| next.VertexSamplerCount != draw.VertexSamplerCount
++					|| memcmp(next.VertexTextures, draw.VertexTextures, sizeof(draw.VertexTextures[0]) * draw.VertexSamplerCount) != 0
++					|| memcmp(next.VertexSamplers, draw.VertexSamplers, sizeof(draw.VertexSamplers[0]) * draw.VertexSamplerCount) != 0
++					|| memcmp(next.Viewport, draw.Viewport, sizeof(draw.Viewport)) != 0
++					|| memcmp(next.Scissor, draw.Scissor, sizeof(draw.Scissor)) != 0
++					|| next.StencilReference != draw.StencilReference
++					|| next.BlendFactor != draw.BlendFactor || next.FloatBlendFactor != draw.FloatBlendFactor
++					|| next.First != draw.First + merged_count)
++					break;
++				merged_count += next.Count;
++				++pos;
++			}
++		}
+ 		{
+ 			const uint64_t instances = draw.IndexSize != 0 ? 1 : (draw.InstanceCount ? draw.InstanceCount : 1);
+ 			++DrawStatsAccum.Draws;
+ 			if (draw.IndexSize != 0) ++DrawStatsAccum.IndexedDraws;
+ 			DrawStatsAccum.Instances += instances;
+-			DrawStatsAccum.Vertices += (uint64_t)draw.Count * instances;
++			DrawStatsAccum.Vertices += (uint64_t)merged_count * instances;
+ 		}
+ 		if (draw.IndexSize != 0) {
+-			SDL_DrawGPUIndexedPrimitives(pass, draw.Count, 1, draw.First, draw.BaseVertex, 0);
++			SDL_DrawGPUIndexedPrimitives(pass, merged_count, 1, draw.First, draw.BaseVertex, 0);
+ 		}
+ 		else {
+-			SDL_DrawGPUPrimitives(pass, draw.Count, draw.InstanceCount ? draw.InstanceCount : 1, draw.First, 0);
++			SDL_DrawGPUPrimitives(pass, merged_count, draw.InstanceCount ? draw.InstanceCount : 1, draw.First, 0);
+ 		}
+ 		last = &draw;
+ 	}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+index 501c4fe..e806b97 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+@@ -211,6 +211,10 @@ void SdlResourceMirrors::Destroyed(const void * resource)
+ 		return;
+ 	}
+ 	std::lock_guard<std::mutex> guard(mirrors->Lock);
++	if (mirrors->MemoBase == resource) {
++		mirrors->MemoBase = NULL;
++		mirrors->MemoTexture = NULL;
++	}
+ 	std::unordered_map<const void *, Copy>::iterator it = mirrors->Copies.find(resource);
+ 	if (it != mirrors->Copies.end()) {
+ 		mirrors->Dead.push_back(it->second);
+@@ -259,6 +263,21 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 	bool created = false;
+ 	std::lock_guard<std::mutex> guard(Lock);
+ 	Log_Lock_Wait(started, "texture");
++	// (1.31.3) Memo hit: same texture, same level-version sum -- the copy
++	// is current and no upload is owed.  UsedBatch still advances, as the
++	// full path does, so batch-lifetime bookkeeping is unchanged.
++	if (MemoBase == (const void *)texture && MemoTexture != NULL && MemoLevels == levels) {
++		uint64_t version_sum = 0;
++		for (unsigned int level = 0; level < levels; ++level)
++			version_sum += texture->level(level).version();
++		if (version_sum == MemoVersionSum) {
++			std::unordered_map<const void *, Copy>::iterator memo = Copies.find(texture);
++			if (memo != Copies.end() && memo->second.Texture == MemoTexture) {
++				memo->second.UsedBatch = Frame->Batch();
++				return MemoTexture;
++			}
++		}
++	}
+ 	std::unordered_map<const void *, Copy>::iterator found = Copies.find(texture);
+ 	if (found == Copies.end()) {
+ 		if (BcSupported < 0) {
+@@ -361,6 +380,15 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 		}
+ 	}
+ 	copy.UsedBatch = Frame->Batch();
++	{
++		uint64_t version_sum = 0;
++		for (unsigned int level = 0; level < levels; ++level)
++			version_sum += texture->level(level).version();
++		MemoBase = (const void *)texture;
++		MemoTexture = copy.Texture;
++		MemoVersionSum = version_sum;
++		MemoLevels = levels;
++	}
+ 	if (Sdl_Creation_Log_Asked() && Sdl_Now_Ms() - started > 5.0) {
+ 		char detail[96];
+ 		snprintf(detail, sizeof(detail), "%ux%u, %s, %s", texture->level(0).width(), texture->level(0).height(),
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+index 4aff265..78ad618 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+@@ -118,6 +118,15 @@ private:
+ 	SdlGpuFrame * Frame;
+ 	mutable std::mutex Lock;							///< Copies and Dead: the destroyed hook runs on any thread
+ 	std::unordered_map<const void *, Copy> Copies;
++	// (1.31.3) Last-resolution memo: draws resolve the same texture slot
++	// thousands of times a frame, nearly always "found, current".  The
++	// memo answers those without the hash find and version loop; it is
++	// keyed on the texture pointer plus a sum of its level versions, and
++	// the destroyed hook clears it, so a stale answer is impossible.
++	const void * MemoBase = NULL;
++	SDL_GPUTexture * MemoTexture = NULL;
++	uint64_t MemoVersionSum = 0;
++	unsigned int MemoLevels = 0;
+ 	std::vector<Copy> Dead;
+ 	SDL_GPUTexture * WhiteTexture;
+ 	int BcSupported;									///< -1 not asked yet

@@ -1,0 +1,258 @@
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GameText.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GameText.cpp
+index dd716a8..e3d8475 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GameText.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GameText.cpp
+@@ -1463,6 +1463,18 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
+ 				{ "GX:ToolTipFormation",       u"The selected units keep their places and move together at the speed of the slowest. Press again to break the formation" },
+ 				{ "CONTROLBAR:Waypoints",       u"Waypoints" },
+ 				{ "CONTROLBAR:ToolTipWayPoints", u"While this is on, every order is added as a waypoint on a path the units then follow" },
++				// (1.31.3) The language names themselves: a string table that
++				// predates a language (the shipped English CSF has no
++				// GUI:Language6) must still name it in the options list
++				// instead of printing MISSING.  Native names, so the row is
++				// recognisable whatever language the table is in.
++				{ "GUI:Language0", u"English" },
++				{ "GUI:Language1", u"Türkçe" },
++				{ "GUI:Language2", u"Deutsch" },
++				{ "GUI:Language3", u"Українська" },
++				{ "GUI:Language4", u"Русский" },
++				{ "GUI:Language5", u"Français" },
++				{ "GUI:Language6", u"العربية" },
+ 			};
+ 			for( Int di = 0; di < (Int)( sizeof( touchModeDefaults ) / sizeof( touchModeDefaults[ 0 ] ) ); ++di )
+ 			{
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index d52c273..467b139 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -648,13 +648,19 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 		Sdl_Creation_Log_Flush();
+ 	}
+ 	const bool timing = Timing_Is_Asked();
+-	const Uint64 present_start = timing ? SDL_GetTicksNS() : 0;
++	// (1.31.3) The present is always timed (two timestamps): the governor
++	// and the [bench] window feed from it in normal play, not only under
++	// ZH_GPU_TIMING.  The detailed Timing_Present still runs only when asked.
++	const Uint64 present_start = SDL_GetTicksNS();
+ 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
++	const double present_ms = (double)(SDL_GetTicksNS() - present_start) / 1.0e6;
+ 	if (timing) {
+-		Timing_Present((double)(SDL_GetTicksNS() - present_start) / 1.0e6, DrawsRecorded - TimingDrawsAtPresent);
+-		TimingDrawsAtPresent = DrawsRecorded;
++		Timing_Present(present_ms, DrawsRecorded - TimingDrawsAtPresent);
+ 		Timing_Frame_Start();
++	} else {
++		Timing_Present_Always(present_ms, DrawsRecorded - TimingDrawsAtPresent);
+ 	}
++	TimingDrawsAtPresent = DrawsRecorded;
+ 	if (!presented) {
+ 		static bool said = false;
+ 		if (!said) {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 26166b7..987a03b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -528,6 +528,7 @@ protected:
+ 	static bool Timing_Is_Asked();
+ 	void Timing_Frame_Start();
+ 	void Timing_Present(double present_ms, unsigned int draws);
++	void Timing_Present_Always(double present_ms, unsigned int draws);
+ 	static void Timing_Report();
+ 	double TimingDrawMs = 0.0;				///< CPU time in Gpu_Draw since the last Present, when timing
+ 	unsigned int TimingDrawsAtPresent = 0;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index 58b2c25..d0c0d98 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -235,11 +235,16 @@ void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
+ 		Sdl_Set_Governor_Render_Scale(-1.0f);
+ 		Sdl_Set_Governor_Particle_Cap(1500);
+ 		break;
+-	default:
++	case SdlQualityGovernor::STEP_RENDER_75:
+ 		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
+ 		Sdl_Set_Governor_Render_Scale(0.75f);
+ 		Sdl_Set_Governor_Particle_Cap(800);
+ 		break;
++	default:
++		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
++		Sdl_Set_Governor_Render_Scale(0.5f);
++		Sdl_Set_Governor_Particle_Cap(400);
++		break;
+ 	}
+ 	fprintf(stderr, "[governor] step %d (work p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
+ 		step, work_p95, budget, (double)TheBenchLogicTickMeanMS);
+@@ -282,6 +287,34 @@ void PosixDevice9::Timing_Frame_Start()
+ 	}
+ }
+ 
++// (1.31.3) One feed for the [bench] window and the governor, shared by the
++// measured path (Timing_Present, refined work) and the always-on path
++// (Timing_Present_Always, work = frame interval minus present duration --
++// the present call carries the swapchain wait, so what remains is the
++// frame's own CPU/GPU work).  Before this, the governor only ticked inside
++// the measured path, which runs only when ZH_GPU_TIMING is asked: in normal
++// play the governor never evaluated a single frame (device log 2026-12-03:
++// 19,768 presents, zero [governor] lines).
++void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
++		double draw_ms, double flush_ms, double present_ms, double wait_ms)
++{
++	BenchState &b = bench_state();
++	b.Frame[b.Head] = frame_ms;
++	b.Work[b.Head] = work_ms < 0.0 ? 0.0 : work_ms;
++	b.Draws[b.Head] = draws;
++	b.DrawMs[b.Head] = draw_ms;
++	b.FlushMs[b.Head] = flush_ms;
++	b.PresentMs[b.Head] = present_ms;
++	b.WaitMs[b.Head] = wait_ms;
++	b.Head = (b.Head + 1) % BenchState::CAP;
++	++b.SinceEmit;
++	++b.Total;
++	governor_tick(gpu);
++	if (b.SinceEmit >= 900) {
++		bench_emit();
++	}
++}
++
+ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ {
+ 	TimingState &state = timing_state();
+@@ -330,22 +363,9 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 	// The always-on [bench] window (see the header comment): every frame with
+ 	// a predecessor feeds it, measured or not.
+ 	if (state.LastPresent != 0) {
+-		BenchState &b = bench_state();
+ 		const double bench_frame_ms = (double)(now - state.LastPresent) / 1.0e6;
+-		b.Frame[b.Head] = bench_frame_ms;
+-		b.Work[b.Head] = bench_frame_ms - acquire_ms - offscreen_ms;
+-		b.Draws[b.Head] = (double)draws;
+-		b.DrawMs[b.Head] = TimingDrawMs;
+-		b.FlushMs[b.Head] = flush_ms;
+-		b.PresentMs[b.Head] = present_ms;
+-		b.WaitMs[b.Head] = acquire_ms;
+-		b.Head = (b.Head + 1) % BenchState::CAP;
+-		++b.SinceEmit;
+-		++b.Total;
+-		governor_tick(Gpu);
+-		if (b.SinceEmit >= 900) {
+-			bench_emit();
+-		}
++		bench_feed(Gpu, bench_frame_ms, bench_frame_ms - acquire_ms - offscreen_ms,
++			(double)draws, TimingDrawMs, flush_ms, present_ms, acquire_ms);
+ 	}
+ 	state.LastPresent = now;
+ 	TimingDrawMs = 0.0;
+@@ -354,6 +374,21 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 	}
+ }
+ 
++void PosixDevice9::Timing_Present_Always(double present_ms, unsigned int draws)
++{
++	// The cheap always-on twin of Timing_Present: two timestamps and the
++	// draw count are all it needs to keep the governor and the [bench]
++	// window alive in normal play.
++	static Uint64 last_present = 0;
++	const Uint64 now = SDL_GetTicksNS();
++	if (last_present != 0) {
++		const double frame_ms = (double)(now - last_present) / 1.0e6;
++		bench_feed(Gpu, frame_ms, frame_ms - present_ms, (double)draws,
++			0.0, 0.0, present_ms, present_ms);
++	}
++	last_present = now;
++}
++
+ void PosixDevice9::Timing_Report()
+ {
+ 	// The [bench] baseline reports its tail window even when ZH_GPU_TIMING
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 9f1b5ad..752605f 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -2278,6 +2278,29 @@ float Sdl_Render_Scale()
+ 	return scale;
+ }
+ 
++// (1.31.3) Live dynamic resolution: the governor's scale used to apply only
++// at the next display-mode set, which a match may never make.  The display
++// polls Sdl_Governor_Scale_Changed each frame and recomposes through the
++// ordinary setDisplayMode path when the governor has moved the scale; the
++// recompose is the same resize the options page makes, so composition,
++// touch mapping and targets stay one number.
++static float s_scale_applied = -1.0f;
++bool Sdl_Governor_Scale_Changed()
++{
++	const float scale = Sdl_Render_Scale();
++	if (s_scale_applied < 0.0f) {
++		s_scale_applied = scale;
++		return false;
++	}
++	return fabsf(scale - s_scale_applied) > 0.001f;
++}
++
++void Sdl_Governor_Scale_Applied()
++{
++	s_scale_applied = Sdl_Render_Scale();
++	fprintf(stderr, "SdlGpuFrame: governor render scale %.2f applied\n", s_scale_applied);
++}
++
+ // (v1.26 P2/E4) ZH_FRONT_COPY=always restores the pre-1.26 unconditional
+ // BackBuffer->FrontCopy blit at every Present, so the on-demand copy's saving
+ // is measured, not assumed. Default: on demand only.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+index c9f09b4..f03fc2b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+@@ -22,8 +22,9 @@ namespace SdlQualityGovernor
+ 		STEP_FULL = 0,			///< post tier as decided, render scale as chosen
+ 		STEP_POST_REDUCED = 1,	///< post tier forced reduced
+ 		STEP_POST_OFF = 2,		///< post chain off
+-		STEP_RENDER_75 = 3,		///< post off, next display mode renders at 75%
+-		STEP_COUNT = 4
++		STEP_RENDER_75 = 3,		///< post off, renders at 75% (live recompose)
++		STEP_RENDER_50 = 4,		///< post off, renders at 50% (live recompose)
++		STEP_COUNT = 5
+ 	};
+ 
+ 	struct State
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 3b6370d..43370aa 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2670,6 +2670,24 @@ void W3DDisplay::draw( void )
+ 		return;
+ 	}
+ 
++#if defined(__ANDROID__)
++	// (1.31.3) Live dynamic resolution: when the quality governor moves the
++	// render scale, recompose at it through the ordinary mode path (the
++	// panel clamp inside setDisplayMode recomputes from the panel size).
++	// Five seconds between recomposes: the governor's own dwell already
++	// spaces its steps, this only keeps a resize from landing mid-load.
++	{
++		static UnsignedInt lastScaleRecompose = 0;
++		const UnsignedInt nowMs = Clock_Milliseconds();
++		if (Sdl_Governor_Scale_Changed() && nowMs - lastScaleRecompose > 5000)
++		{
++			lastScaleRecompose = nowMs;
++			setDisplayMode( getWidth(), getHeight(), getBitDepth(), getWindowed() );
++			Sdl_Governor_Scale_Applied();
++		}
++	}
++#endif
++
+ 	updateAverageFPS();
+ 	if (TheGlobalData->isDynamicLODEnabled() && TheGameLogic->getShowDynamicLOD())
+ 	{
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 4b5db5e..6c07299 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -389,6 +389,8 @@ void Direct3D11_Set_VSync(bool enabled);
+ // shrinks with the raster (1.30.15); before that only the frame targets
+ // shrank and the full-size composition was clipped inside them.
+ float Sdl_Render_Scale();
++bool Sdl_Governor_Scale_Changed();
++void Sdl_Governor_Scale_Applied();
+ void Sdl_Set_Governor_Render_Scale(float scale);
+ void Sdl_Set_Governor_Particle_Cap(int cap);
+ 
