@@ -648,8 +648,13 @@ jobs:
           set -euo pipefail
           SDL_SRC="build/${{ env.PRESET }}/_deps/sdl3-src"
           [ -f "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c" ] || { echo "::error::SDL source not found at $SDL_SRC"; exit 1; }
-          git -C "$SDL_SRC" apply --check "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
-          git -C "$SDL_SRC" apply "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
+          # patch(1), not git apply: git resolves patch paths against
+          # the enclosing repository root, so `git -C "$SDL_SRC" apply`
+          # silently patched a same-named path at the workspace root
+          # and the greps below failed (runs #107/#108).  Reproduced
+          # locally 2026-12-03.
+          patch -d "$SDL_SRC" -p1 --dry-run < "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
+          patch -d "$SDL_SRC" -p1 < "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
           grep -q "gxPreTransform" "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c"
           grep -q "GX_FIFO_RELAXED" "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c"
           echo "SDL presentation patch applied"
