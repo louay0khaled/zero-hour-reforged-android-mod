@@ -1,0 +1,70 @@
+diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
+index f33534c..a789191 100644
+--- a/GeneralsMD/Code/CMakeLists.txt
++++ b/GeneralsMD/Code/CMakeLists.txt
+@@ -1583,9 +1583,13 @@ if(ZH_PLATFORM_POSIX)
+   # ww3d2 symbols behind it.  ww3d2 already links posixd3d9 PUBLIC; the
+   # PRIVATE back-link makes the static cycle explicit so every consumer
+   # (rfx_game, the selfchecks) resolves the sweep's references.
++  # The WW dirs are PUBLIC, not PRIVATE: PosixDevice9.h itself includes
++  # WW3D2's dx11runtime.h, so every consumer compiling against the
++  # device headers needs the WW3D2/WW chain on its path (run #116 died
++  # in the frame selfcheck's test TU for exactly this).
+   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
+-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include
+-      ${WW}/WWLib ${WW}/WWDebug ${WW}/WWMath)
++      ${WW}/WW3D2 ${WW}/WWLib ${WW}/WWDebug ${WW}/WWMath
++    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
+   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
+   # pass) the way the generated ones are compiled.
+   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess ww3d2)
+diff --git a/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp b/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp
+index c1dbe8a..e1c614e 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp
+@@ -192,9 +192,14 @@ int main()
+ 	SdlProgramCache &cache = *cache_owner;
+ 	CombinerDescription combiner;
+ 	VertexPipelineDescription vertex;
++	// (1.31.4 c26) descriptions are built from a captured state snapshot;
++	// re-capture before each build so stage/light changes are seen.
++	PosixDevice9::DeviceStateSnapshot snapshot;
+ 
+-	device->Build_Combiner_Description(combiner);
+-	CHECK(device->Build_Vertex_Description(vertex));
++	device->Capture_Snapshot(snapshot);
++	device->Build_Combiner_Description(snapshot, combiner);
++	device->Capture_Snapshot(snapshot);
++	CHECK(device->Build_Vertex_Description(snapshot, vertex));
+ 	const SdlProgram &pixel = cache.Pixel_Program(combiner);
+ 	const SdlProgram &vertex_program = cache.Vertex_Program(vertex);
+ 	CHECK(pixel.Shader != NULL && vertex_program.Shader != NULL);
+@@ -222,7 +227,8 @@ int main()
+ 		device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+ 		device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+ 		device->SetTextureStageState(0, D3DTSS_COLORARG0, D3DTA_TFACTOR);
+-		device->Build_Combiner_Description(combiner);
++		device->Capture_Snapshot(snapshot);
++	device->Build_Combiner_Description(snapshot, combiner);
+ 		const SdlProgram &program = cache.Pixel_Program(combiner);
+ 		if (program.Shader != NULL) {
+ 			++compiled;
+@@ -242,14 +248,16 @@ int main()
+ 		light.Type = TYPES[i];
+ 		device->SetLight(0, &light);
+ 		device->LightEnable(0, 1);
+-		CHECK(device->Build_Vertex_Description(vertex));
++		device->Capture_Snapshot(snapshot);
++	CHECK(device->Build_Vertex_Description(snapshot, vertex));
+ 		const SdlProgram &program = cache.Vertex_Program(vertex);
+ 		CHECK(program.Shader != NULL);
+ 	}
+ 
+ 	// A refusal, kept: asked twice, tried once.
+ 	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAP);
+-	device->Build_Combiner_Description(combiner);
++	device->Capture_Snapshot(snapshot);
++	device->Build_Combiner_Description(snapshot, combiner);
+ 	const unsigned int refused_before = cache.Programs_Refused();
+ 	const SdlProgram &refused = cache.Pixel_Program(combiner);
+ 	CHECK(refused.Shader == NULL && !refused.Refusal.empty());
