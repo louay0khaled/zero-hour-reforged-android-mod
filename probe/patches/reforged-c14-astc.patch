@@ -1,0 +1,443 @@
+diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
+index 17c27c1..f8dff79 100644
+--- a/GeneralsMD/Code/CMakeLists.txt
++++ b/GeneralsMD/Code/CMakeLists.txt
+@@ -1531,6 +1531,29 @@ if(ZH_PLATFORM_POSIX)
+   # pass) the way the generated ones are compiled.
+   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+ 
++  # (1.31.4) ASTC transcode: on BC-less GPUs (Mali) every DXT texture was
++  # CPU-expanded to RGBA8 (DXT1 8x, DXT5 4x the residency).  ARM's astcenc
++  # (Apache-2.0) encodes the decoded level to ASTC at upload, cached on
++  # disk; the mirror keeps the RGBA8 path wherever this is not built.
++  if(ZH_PLATFORM_ANDROID)
++    include(FetchContent)
++    set(ASTCENC_CLI OFF CACHE BOOL "" FORCE)
++    set(ASTCENC_UNITTEST OFF CACHE BOOL "" FORCE)
++    if(ANDROID_ABI STREQUAL "arm64-v8a")
++      set(ASTCENC_ISA_NEON ON CACHE BOOL "" FORCE)
++      set(ZH_ASTCENC_TARGET astcenc-neon-static)
++    else()
++      set(ASTCENC_ISA_NONE ON CACHE BOOL "" FORCE)
++      set(ZH_ASTCENC_TARGET astcenc-none-static)
++    endif()
++    FetchContent_Declare(astc_encoder
++      GIT_REPOSITORY https://github.com/ARM-software/astc-encoder.git
++      GIT_TAG 4.6.0)
++    FetchContent_MakeAvailable(astc_encoder)
++    target_link_libraries(posixd3d9 PRIVATE ${ZH_ASTCENC_TARGET})
++    target_compile_definitions(posixd3d9 PRIVATE ZH_ASTC_TRANSCODE)
++  endif()
++
+   add_executable(test_sdl_reach ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_reach.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlay.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlayShader.cpp
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+index e806b97..5edc6ef 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+@@ -30,6 +30,15 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
++#if !defined(_WIN32)
++#include <dirent.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
++#if defined(ZH_ASTC_TRANSCODE)
++#include <astcenc.h>
++#endif
+ 
+ static SdlResourceMirrors * LiveMirrors = NULL;
+ static uint64_t NextTextureIdentity = 0;
+@@ -165,11 +174,235 @@ bool Sdl_Convert_Level(const PosixImage & image, bool native, uint8_t * out)
+ 	return true;
+ }
+ 
++
++uint32_t Sdl_Astc_Level_Size(unsigned int width, unsigned int height, unsigned int block_w, unsigned int block_h)
++{
++	if (block_w == 0 || block_h == 0) {
++		return 0;
++	}
++	const unsigned int blocks_x = (width + block_w - 1) / block_w;
++	const unsigned int blocks_y = (height + block_h - 1) / block_h;
++	return blocks_x * blocks_y * 16u;
++}
++
++// (1.31.4) ASTC transcode.  On a GPU that samples ASTC but not BC (Mali),
++// a DXT level goes up as ASTC blocks instead of B8G8R8A8: DXT1 at 6x6 is
++// 9x smaller than the expansion, DXT5 4.5x, and the sampler reads that
++// much less memory per texel.  Encoding is ARM astcenc at its fast
++// preset, cached on disk per level (the shader cache's pattern), so a
++// level pays its encode once per device, not once per launch.  GX_ASTC=0
++// restores the expansion.  Without ZH_ASTC_TRANSCODE (desktop builds)
++// none of this exists and the mirror expands as before.
++
++static bool Astc_Enabled()
++{
++#if defined(ZH_ASTC_TRANSCODE)
++	static const bool enabled = []() {
++		const char * off = getenv("GX_ASTC");
++		return off == NULL || off[0] != '0';
++	}();
++	return enabled;
++#else
++	return false;
++#endif
++}
++
++static uint64_t Astc_Fnv1a(const uint8_t * data, size_t size, uint64_t hash)
++{
++	for (size_t i = 0; i < size; ++i) {
++		hash ^= data[i];
++		hash *= 1099511628211ULL;
++	}
++	return hash;
++}
++
++static const std::string & Astc_Cache_Dir()
++{
++	static const std::string dir = []() -> std::string {
++		const char * base = getenv("ZH_USER_DATA_DIR");
++		if (base == NULL || base[0] == '\0') {
++			return std::string();
++		}
++		const std::string made = std::string(base) + "/astccache";
++#if !defined(_WIN32)
++		mkdir(base, 0777);
++		mkdir(made.c_str(), 0777);
++#endif
++		return made;
++	}();
++	return dir;
++}
++
++static std::string Astc_Cache_Path(const PosixImage & image, uint8_t block_w, uint8_t block_h)
++{
++	const std::string & dir = Astc_Cache_Dir();
++	if (dir.empty() || image.bytes() == NULL) {
++		return std::string();
++	}
++	uint64_t hash = 1469598103934665603ULL;
++	hash = Astc_Fnv1a(image.bytes(), image.slicePitch(), hash);
++	const uint32_t words[5] = { image.width(), image.height(), block_w, block_h, (uint32_t)image.format() };
++	hash = Astc_Fnv1a((const uint8_t *)words, sizeof(words), hash);
++	const uint32_t encoder_version = 1;
++	hash = Astc_Fnv1a((const uint8_t *)&encoder_version, sizeof(encoder_version), hash);
++	char name[40];
++	snprintf(name, sizeof(name), "/%016llx.astc", (unsigned long long)hash);
++	return dir + name;
++}
++
++// One sweep per process: while the cache is over its cap, delete the
++// oldest files by mtime.  512 MB holds the whole overlay's ASTC set
++// several times over; the cap is a guard, not a working limit.
++static void Astc_Cache_Sweep()
++{
++#if !defined(_WIN32)
++	const std::string & dir = Astc_Cache_Dir();
++	if (dir.empty()) {
++		return;
++	}
++	DIR * handle = opendir(dir.c_str());
++	if (handle == NULL) {
++		return;
++	}
++	struct Entry { std::string path; uint64_t size; time_t mtime; };
++	std::vector<Entry> entries;
++	uint64_t total = 0;
++	while (struct dirent * item = readdir(handle)) {
++		if (item->d_name[0] == '.') {
++			continue;
++		}
++		Entry entry;
++		entry.path = dir + "/" + item->d_name;
++		struct stat st;
++		if (stat(entry.path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
++			continue;
++		}
++		entry.size = (uint64_t)st.st_size;
++		entry.mtime = st.st_mtime;
++		total += entry.size;
++		entries.push_back(entry);
++	}
++	closedir(handle);
++	const uint64_t cap = 512ull * 1024 * 1024;
++	if (total <= cap) {
++		return;
++	}
++	std::sort(entries.begin(), entries.end(),
++		[](const Entry & a, const Entry & b) { return a.mtime < b.mtime; });
++	for (size_t i = 0; i < entries.size() && total > cap; ++i) {
++		if (unlink(entries[i].path.c_str()) == 0) {
++			total -= entries[i].size;
++		}
++	}
++#endif
++}
++
++bool SdlResourceMirrors::Astc_Convert_Level(const PosixImage & image, uint8_t block_w, uint8_t block_h, uint8_t * out)
++{
++#if defined(ZH_ASTC_TRANSCODE)
++	const uint32_t size = Sdl_Astc_Level_Size(image.width(), image.height(), block_w, block_h);
++	if (size == 0) {
++		return false;
++	}
++	if (!AstcSwept) {
++		AstcSwept = true;
++		Astc_Cache_Sweep();
++	}
++	const std::string path = Astc_Cache_Path(image, block_w, block_h);
++	if (!path.empty()) {
++		FILE * cached = fopen(path.c_str(), "rb");
++		if (cached != NULL) {
++			const size_t read = fread(out, 1, size, cached);
++			const bool exact = read == size && fgetc(cached) == EOF;
++			fclose(cached);
++			if (exact) {
++				++AstcCacheHits;
++				return true;
++			}
++		}
++	}
++	++AstcCacheMisses;
++	const double started = Sdl_Now_Ms();
++	std::vector<uint8_t> bgra((size_t)image.width() * image.height() * 4);
++	if (!Sdl_Convert_Level(image, false, bgra.empty() ? NULL : &bgra[0])) {
++		return false;
++	}
++	const int slot = block_w == 4 ? 0 : (block_w == 6 ? 1 : 2);
++	if (AstcContexts[slot] == NULL) {
++		astcenc_config config;
++		astcenc_error err = astcenc_config_init(ASTCENC_PRF_LDR, block_w, block_h, 1,
++			ASTCENC_PRE_FAST, ASTCENC_FLG_USE_ALPHA_WEIGHT, &config);
++		astcenc_context * context = NULL;
++		if (err == ASTCENC_SUCCESS) {
++			err = astcenc_context_alloc(&config, 1, &context);
++		}
++		if (err != ASTCENC_SUCCESS || context == NULL) {
++			++AstcEncodeFailures;
++			return false;
++		}
++		AstcContexts[slot] = context;
++	}
++	astcenc_image input;
++	input.dim_x = image.width();
++	input.dim_y = image.height();
++	input.dim_z = 1;
++	input.data_type = ASTCENC_TYPE_U8;
++	void * slices[1] = { bgra.empty() ? NULL : (void *)&bgra[0] };
++	input.data = slices;
++	// The decoded rows are B,G,R,A; astcenc reads R,G,B,A positions, so
++	// the swizzle swaps the outer channels back.
++	const astcenc_swizzle swizzle = { ASTCENC_SWZ_B, ASTCENC_SWZ_G, ASTCENC_SWZ_R, ASTCENC_SWZ_A };
++	const astcenc_error err = astcenc_compress_image((astcenc_context *)AstcContexts[slot],
++		&input, &swizzle, out, size, 0);
++	AstcEncodeMs += Sdl_Now_Ms() - started;
++	if (err != ASTCENC_SUCCESS) {
++		++AstcEncodeFailures;
++		return false;
++	}
++	if (!path.empty()) {
++		const std::string tmp = path + ".tmp";
++		FILE * store = fopen(tmp.c_str(), "wb");
++		if (store != NULL) {
++			const bool written = fwrite(out, 1, size, store) == size;
++			fclose(store);
++			if (written) {
++				rename(tmp.c_str(), path.c_str());
++			} else {
++				remove(tmp.c_str());
++			}
++		}
++	}
++	return true;
++#else
++	(void)image; (void)block_w; (void)block_h; (void)out;
++	return false;
++#endif
++}
++
++void SdlResourceMirrors::Astc_Log_Summary(const char * when)
++{
++	if (AstcTextures == 0) {
++		return;
++	}
++	fprintf(stderr,
++		"SdlResourceMirrors: ASTC (%s): %llu textures, %.1f MB as ASTC (%.1f MB as RGBA8), "
++		"cache hits %llu misses %llu failures %llu, encode %.0f ms\n",
++		when,
++		(unsigned long long)AstcTextures,
++		(double)AstcBytes / (1024.0 * 1024.0),
++		(double)AstcRgbaBytes / (1024.0 * 1024.0),
++		(unsigned long long)AstcCacheHits,
++		(unsigned long long)AstcCacheMisses,
++		(unsigned long long)AstcEncodeFailures,
++		AstcEncodeMs);
++}
++
+ SdlResourceMirrors::SdlResourceMirrors(SdlGpuFrame * frame) :
+ 	Frame(frame),
+ 	WhiteTexture(NULL),
+ 	BcSupported(-1),
+ 	AstcSupported(-1),
++	Astc8Supported(-1),
+ 	StaleFlushes(0),
+ 	TexturesUploaded(0),
+ 	BuffersUploaded(0)
+@@ -192,6 +425,15 @@ SdlResourceMirrors::~SdlResourceMirrors()
+ 	}
+ 	Dead.clear();
+ 	Frame->Release_After_Batch(WhiteTexture, NULL);
++	Astc_Log_Summary("teardown");
++#if defined(ZH_ASTC_TRANSCODE)
++	for (int slot = 0; slot < 3; ++slot) {
++		if (AstcContexts[slot] != NULL) {
++			astcenc_context_free((astcenc_context *)AstcContexts[slot]);
++			AstcContexts[slot] = NULL;
++		}
++	}
++#endif
+ }
+ 
+ /// PERF1's hitch hunt: how long taking Lock waited, when over 5 ms - another thread held it.
+@@ -295,6 +537,8 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 					SDL_GPU_TEXTUREUSAGE_SAMPLER)
+ 				&& SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_ASTC_6x6_UNORM, SDL_GPU_TEXTURETYPE_2D,
+ 					SDL_GPU_TEXTUREUSAGE_SAMPLER) ? 1 : 0;
++			Astc8Supported = SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_ASTC_8x8_UNORM, SDL_GPU_TEXTURETYPE_2D,
++					SDL_GPU_TEXTUREUSAGE_SAMPLER) ? 1 : 0;
+ 			fprintf(stderr, "SdlResourceMirrors: texture compression: BC=%s ASTC=%s\n", BcSupported ? "yes" : "no",
+ 				AstcSupported ? "yes" : "no");
+ 		}
+@@ -315,6 +559,33 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 			format = SdlGpuFrame::Target_Format();
+ 			native = base_level.format() == D3DFMT_A8R8G8B8;
+ 		}
++		// (1.31.4) ASTC where BC is refused: a DXT texture that would
++		// expand to B8G8R8A8 goes up as ASTC blocks instead.  Render
++		// targets and dynamic textures keep their paths (their pixels
++		// change; an encode per write would cost more than it saves),
++		// and a base level under 4px in a side stays expanded.
++		bool astc = false;
++		uint8_t astc_block_w = 0, astc_block_h = 0;
++		if (!native && !render_target && AstcSupported == 1 && Astc_Enabled()
++			&& (desc.Usage & D3DUSAGE_DYNAMIC) == 0
++			&& base_level.width() >= 4 && base_level.height() >= 4) {
++			const D3DFORMAT source = base_level.format();
++			if (source == D3DFMT_DXT1 || source == D3DFMT_DXT2 || source == D3DFMT_DXT3
++				|| source == D3DFMT_DXT4 || source == D3DFMT_DXT5) {
++				if (base_level.width() <= 256 && base_level.height() <= 256) {
++					astc_block_w = astc_block_h = 4;
++				} else if (source == D3DFMT_DXT1 && Astc8Supported == 1
++					&& (base_level.width() > 512 || base_level.height() > 512)) {
++					astc_block_w = astc_block_h = 8;
++				} else {
++					astc_block_w = astc_block_h = 6;
++				}
++				format = astc_block_w == 4 ? SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM
++					: (astc_block_w == 8 ? SDL_GPU_TEXTUREFORMAT_ASTC_8x8_UNORM
++						: SDL_GPU_TEXTUREFORMAT_ASTC_6x6_UNORM);
++				astc = true;
++			}
++		}
+ 		SDL_GPUTextureCreateInfo info;
+ 		SDL_zero(info);
+ 		info.type = SDL_GPU_TEXTURETYPE_2D;
+@@ -330,6 +601,9 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 		copy.Buffer = NULL;
+ 		copy.Size = 0;
+ 		copy.Native = native;
++		copy.Astc = astc;
++		copy.AstcBlockW = astc_block_w;
++		copy.AstcBlockH = astc_block_h;
+ 		copy.Identity = ++NextTextureIdentity;
+ 		if(!copy.Identity) copy.Identity = ++NextTextureIdentity;
+ 		copy.Generation = 1;
+@@ -364,8 +638,24 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 			if (!firstUpload && copy.Versions[level] == image.version())
+ 				continue;
+ 			uint32_t offset = 0;
+-			uint8_t * space = Frame->Upload_Space(Sdl_Level_Upload_Size(image, copy.Native), offset);
+-			Sdl_Convert_Level(image, copy.Native, space);
++			if (copy.Astc) {
++				const uint32_t size = Sdl_Astc_Level_Size(image.width(), image.height(), copy.AstcBlockW, copy.AstcBlockH);
++				uint8_t * space = Frame->Upload_Space(size, offset);
++				if (!Astc_Convert_Level(image, copy.AstcBlockW, copy.AstcBlockH, space)) {
++					// An encode failure must not upload garbage: zero
++					// blocks are valid ASTC (a flat colour), and the
++					// failure counter in the summary names the loss.
++					memset(space, 0, size);
++				}
++				AstcBytes += size;
++				AstcRgbaBytes += (uint64_t)image.width() * image.height() * 4;
++				if (level == 0) {
++					++AstcTextures;
++				}
++			} else {
++				uint8_t * space = Frame->Upload_Space(Sdl_Level_Upload_Size(image, copy.Native), offset);
++				Sdl_Convert_Level(image, copy.Native, space);
++			}
+ 			Frame->Queue_Texture_Upload(copy.Texture, level, image.width(), image.height(), offset,
+ 				completeChain && level == 0);
+ 			copy.Versions[level] = image.version();
+@@ -379,6 +669,10 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 			Sdl_Creation_Log(created ? "texture" : "retexture", started, Sdl_Now_Ms() - started, detail);
+ 		}
+ 	}
++	if (AstcTextures > 0 && Sdl_Now_Ms() - AstcLastLogMs > 60000.0) {
++		AstcLastLogMs = Sdl_Now_Ms();
++		Astc_Log_Summary("running");
++	}
+ 	copy.UsedBatch = Frame->Batch();
+ 	{
+ 		uint64_t version_sum = 0;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+index 78ad618..e67a488 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+@@ -69,6 +69,9 @@ uint32_t Sdl_Level_Upload_Size(const PosixImage & image, bool native);
+ /// Writes one level's upload bytes: a copy when native, else B8G8R8A8 rows, top first.
+ bool Sdl_Convert_Level(const PosixImage & image, bool native, uint8_t * out);
+ 
++/// (1.31.4) The bytes one level uploads as ASTC blocks of block_w x block_h.
++uint32_t Sdl_Astc_Level_Size(unsigned int width, unsigned int height, unsigned int block_w, unsigned int block_h);
++
+ class SdlResourceMirrors
+ {
+ public:
+@@ -106,6 +109,8 @@ private:
+ 		SDL_GPUBuffer * Buffer;
+ 		uint32_t Size;						///< a buffer's
+ 		bool Native;						///< a texture's levels go up as they are
++		bool Astc = false;					///< (1.31.4) levels go up as ASTC blocks
++		uint8_t AstcBlockW = 0, AstcBlockH = 0;
+ 		std::vector<uint32_t> Versions;		///< what the copy holds, one per level (one for a buffer)
+ 		uint64_t Identity = 0, Generation = 0;
+ 		uint64_t UsedBatch;					///< the last batch a draw recorded it in
+@@ -130,7 +135,21 @@ private:
+ 	std::vector<Copy> Dead;
+ 	SDL_GPUTexture * WhiteTexture;
+ 	int BcSupported;									///< -1 not asked yet
+-	int AstcSupported;								///< -1 not asked yet (v1.25 probe: measured and logged, not yet used)
++	int AstcSupported;									///< -1 not asked yet: 4x4 and 6x6 sampled
++	int Astc8Supported;									///< (1.31.4) -1 not asked yet: 8x8 sampled
++	// (1.31.4) ASTC transcode state: one encoder context per block size
++	// (astcenc_context, held as void* so the header needs no astcenc),
++	// created lazily under Lock; accounting for the log summary.
++	void * AstcContexts[3] = { NULL, NULL, NULL };		///< 4x4, 6x6, 8x8
++	bool AstcSwept = false;
++	double AstcLastLogMs = 0.0;
++	uint64_t AstcTextures = 0, AstcBytes = 0, AstcRgbaBytes = 0;
++	uint64_t AstcCacheHits = 0, AstcCacheMisses = 0, AstcEncodeFailures = 0;
++	double AstcEncodeMs = 0.0;
++	/// Encodes one level to ASTC blocks at `out` (Sdl_Astc_Level_Size
++	/// bytes), from the disk cache when it holds this exact level.
++	bool Astc_Convert_Level(const PosixImage & image, uint8_t block_w, uint8_t block_h, uint8_t * out);
++	void Astc_Log_Summary(const char * when);
+ 	unsigned int StaleFlushes;
+ 	unsigned int TexturesUploaded;
+ 	unsigned int BuffersUploaded;

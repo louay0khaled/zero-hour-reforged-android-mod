@@ -311,6 +311,63 @@ public class RfxGameActivity extends SDLActivity {
     // interfaces.  One launcher choice now writes both: TextLanguage
     // takes the token's index in ENGINE_LANGUAGES, whose order is the
     // engine's TEXT_LANGUAGE enum (english 0 .. arabic 6).
+    private boolean languageSyncedThisLaunch = false;
+
+    private boolean applyLanguageIfChanged(java.io.File userDir) {
+        try {
+            if (userDir == null) return false;
+            String token = engineLanguageToken();
+            java.io.File marker = new java.io.File(userDir, ".gx-language-applied");
+            String applied = null;
+            if (marker.isFile()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.FileReader(marker));
+                applied = r.readLine();
+                r.close();
+                if (applied != null) applied = applied.trim();
+            }
+            if (token.equals(applied)) return false;
+            syncRegistryLanguage(userDir, token);
+            syncTextLanguage(userDir, token);
+            java.io.FileWriter w = new java.io.FileWriter(marker);
+            w.write(token);
+            w.close();
+            return true;
+        } catch (Exception ignored) { return false; }
+    }
+
+    // (1.31.4) The fork defaults ClassicGraphics on (GlobalData), which
+    // renders the shell and game in the classic lighting/post-off mode
+    // -- read on device as "Generals Classic menus" (1.31.3 verdict).
+    // Reforged is this port's look: seed the key off once, only while
+    // it is absent, so an owner's later in-game tick stands forever.
+    private void seedReforgedGraphics(java.io.File userDir) {
+        try {
+            if (userDir == null) return;
+            java.io.File ini = new java.io.File(userDir, "Options.ini");
+            StringBuilder out = new StringBuilder();
+            boolean present = false;
+            if (ini.isFile()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.FileReader(ini));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String t = line.trim();
+                    int eq = t.indexOf('=');
+                    String key = eq >= 0 ? t.substring(0, eq).trim() : t;
+                    if (key.equalsIgnoreCase("ClassicGraphics")) present = true;
+                    out.append(line).append("\\n");
+                }
+                r.close();
+            }
+            if (present) return;
+            out.append("ClassicGraphics = no\\n");
+            java.io.FileWriter w = new java.io.FileWriter(ini);
+            w.write(out.toString());
+            w.close();
+        } catch (Exception ignored) {}
+    }
+
     private void syncTextLanguage(java.io.File userDir, String token) {
         try {
             if (userDir == null) return;
@@ -379,7 +436,7 @@ public class RfxGameActivity extends SDLActivity {
             args.add(odir.getAbsolutePath());
         }
         String token = engineLanguageToken();
-        if (!"english".equals(token)) {
+        if (languageSyncedThisLaunch && !"english".equals(token)) {
             args.add("-language");
             args.add(token);
         }
@@ -487,8 +544,18 @@ public class RfxGameActivity extends SDLActivity {
             }
         } catch (Exception ignored) {}
         applyInterfaceScale(userDir);
-        syncRegistryLanguage(userDir, engineLanguageToken());
-        syncTextLanguage(userDir, engineLanguageToken());
+        // (1.31.4) Change-only language sync.  The unconditional sync
+        // erased every in-game language pick at the next launch (the
+        // options combo writes TextLanguage + Registry Language, then
+        // this rewrote both from the launcher token before the engine
+        // read them -- 1.31.3 device verdict: in-game Arabic never
+        // takes effect).  Now the launcher token is applied only when
+        // it differs from the last applied one (.gx-language-applied);
+        // between launcher changes the in-game pick stands, and
+        // getArguments omits -language so the engine reads the
+        // Registry.ini the game itself maintains.
+        languageSyncedThisLaunch = applyLanguageIfChanged(userDir);
+        seedReforgedGraphics(userDir);
         // v1.26 law, unchanged: ZH_RENDER_SCALE is NOT set. The scaled
         // path renders the shell broken below 100 (v1.25 device
         // finding); rendering stays clamped to full size until the
@@ -532,6 +599,36 @@ public class RfxGameActivity extends SDLActivity {
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Exception ignored) {}
         markGameMode();
+        requestFastestDisplayMode();
+    }
+
+    // (1.31.4) A 120 Hz panel left in its 60 Hz default mode caps the
+    // game at 60 however fast it renders (the 1.31.3 logs read "vsync
+    // at 60 Hz" on a 120 Hz phone).  Ask Android for the fastest mode
+    // at the panel's own size; the engine makes the matching SDL
+    // request, and its governor then budgets 8.3 ms a picture.
+    private void requestFastestDisplayMode() {
+        try {
+            android.view.Display display = getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode current = display.getMode();
+            android.view.Display.Mode best = current;
+            for (android.view.Display.Mode mode : display.getSupportedModes()) {
+                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                        && mode.getRefreshRate() > best.getRefreshRate()) {
+                    best = mode;
+                }
+            }
+            if (best.getModeId() != current.getModeId()) {
+                android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                attrs.preferredDisplayModeId = best.getModeId();
+                getWindow().setAttributes(attrs);
+                Log.i(TAG, "display mode " + best.getRefreshRate() + " Hz requested");
+                markGameStage("display-mode-" + Math.round(best.getRefreshRate()) + "hz");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "display mode request unavailable", t);
+        }
     }
 
     // Android game mode (Game State API, API 33+): tell the system this

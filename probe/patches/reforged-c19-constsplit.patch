@@ -1,0 +1,728 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+index 545c9d9..486dade 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+@@ -1088,6 +1088,17 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		wave_heading=false;fft_vertex=&Programs->Water_Vertex_Program(vertex,false);
+ 	}
+ 	if (fft_vertex && fft_vertex->Shader == NULL) fft_water = false;
++	// (1.31.4) The constant split, decided where the description is:
++	// a generated-program draw that is not pretransformed and not the
++	// water vertex path (its b1 is the water block, not a material).
++	// A split program the compiler refuses falls back to the legacy
++	// block below, as the other optional variants fall back.
++	const auto apply_split = [&]() {
++		vertex.SplitConstants = Sdl_Const_Split_Enabled()
++			&& vertex_engine == ENGINE_SHADER_NONE && !fft_water
++			&& (FVF & D3DFVF_XYZRHW) == 0;
++	};
++	apply_split();
+ 	const SdlProgram *vertex_program = vertex_engine != ENGINE_SHADER_NONE
+ 		? &Programs->Engine_Vertex_Program(vertex_engine)
+ 		: fft_water ? fft_vertex : &Programs->Vertex_Program(vertex);
+@@ -1104,6 +1115,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		return vertex_program->Shader && pixel_program->Shader;
+ 	};
+ 	if (!vertex_program->Shader || !pixel_program->Shader) retry_without_heading();
++	const auto retry_without_split = [&]() {
++		if (!vertex.SplitConstants) return false;
++		vertex.SplitConstants = false;
++		vertex_program = &Programs->Vertex_Program(vertex);
++		return vertex_program->Shader != nullptr;
++	};
++	if (!vertex_program->Shader) retry_without_split();
+ 	const auto retry_without_sprites=[&]() {
+ 		if(!combiner.SoftParticle && !combiner.FireLook) return false;
+ 		combiner.SoftParticle=SOFT_PARTICLE_NONE; combiner.FireLook=FIRE_LOOK_NONE;
+@@ -1141,6 +1159,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 			vertex.SmokeGlow=combiner.SmokeGlow;
+ 			vertex.SoftParticle=combiner.SoftParticle!=SOFT_PARTICLE_NONE;
+ 			vertex.FireLook=combiner.FireLook!=FIRE_LOOK_NONE;
++			apply_split();
+ 			vertex_program = &Programs->Vertex_Program(vertex);
+ 			if (!vertex_program->Shader) return false;
+ 		}
+@@ -1200,10 +1219,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 	}
+ 	const bool modern_water_pixel=pixel_engine==ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine==ENGINE_SHADER_WATER_RIVER;
+ 	if(!Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
+-		vertex_program->UniformBuffers,pixel_program->UniformBuffers))
++		vertex_program->UniformBuffers,pixel_program->UniformBuffers,vertex.SplitConstants))
+ 		if (!retry_without_foam()) retry_without_sun("receiver uniform layout");
+ 	if(!pixel_program->Shader || !Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
+-		vertex_program->UniformBuffers,pixel_program->UniformBuffers)) {
++		vertex_program->UniformBuffers,pixel_program->UniformBuffers,vertex.SplitConstants)) {
+ 		Refuse_Draw("uniform blocks without an explicit draw binding");
+ 		return D3D_OK;
+ 	}
+@@ -1673,6 +1692,24 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		draw.VertexConstants = Gpu->Constants(0, VertexShaderConstants, size);
+ 		draw.VertexConstantsSize = size;
+ 	}
++	else if (vertex_program->UniformBuffers != 0 && vertex.SplitConstants) {
++		// The split thirds, each content-deduped in the arena: the head
++		// is this object's, the material and frame blocks are shared
++		// with every draw whose bytes agree, and replay pushes each
++		// only when its offset changes.
++		SdlDrawConstants draw_constants;
++		SdlMaterialConstants material_constants;
++		SdlFrameConstants frame_constants;
++		Sdl_Split_Vertex_Constants(vertex_constants, draw_constants, material_constants, frame_constants);
++		draw.VertexConstants = Gpu->Constants(0, &draw_constants, sizeof(draw_constants), 0);
++		draw.VertexConstantsSize = sizeof(draw_constants);
++		draw.VertexMaterialConstants = Gpu->Constants(0, &material_constants, sizeof(material_constants), 1);
++		draw.VertexMaterialConstantsSize = sizeof(material_constants);
++		draw.VertexFrameConstants = Gpu->Constants(0, &frame_constants, sizeof(frame_constants), 2);
++		draw.VertexFrameConstantsSize = sizeof(frame_constants);
++		draw.SplitUniformSlots = vertex_program->UniformBuffers;
++		draw.SplitVertexConstants = true;
++	}
+ 	else if (vertex_program->UniformBuffers != 0) {
+ 		draw.VertexConstants = Gpu->Constants(0, &vertex_constants, sizeof(vertex_constants));
+ 		draw.VertexConstantsSize = sizeof(vertex_constants);
+@@ -1826,12 +1863,18 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		&& (FVF & D3DFVF_XYZRHW) == 0 && !vertex.SmokeGlow && !vertex.SoftParticle && !vertex.FireLook
+ 		&& draw.IndexSize != 0 && draw.VertexBuffer != NULL && draw.IndexBuffer != NULL
+ 		&& draw.VertexStorageCount == 0 && draw.VertexSamplerCount == 0
+-		&& draw.VertexConstantsSize == sizeof(SdlVertexConstants)) {
++		&& (draw.SplitVertexConstants || draw.VertexConstantsSize == sizeof(SdlVertexConstants))) {
+ 		VertexPipelineDescription instanced_description = vertex;
+ 		instanced_description.InstancedMatrices = true;
+ 		const SdlProgram &instanced_program = Programs->Vertex_Program(instanced_description);
++		// A split instanced program reads its per-object fields from the
++		// records, so its DrawConstants block drops out of the reflection
++		// and the count is the material/frame extent (0..3); a legacy one
++		// still reads the whole block at b0.
+ 		if (instanced_program.Shader != NULL && instanced_program.StorageBuffers == 1
+-			&& instanced_program.SamplerSlots == 0 && instanced_program.UniformBuffers == 1) {
++			&& instanced_program.SamplerSlots == 0
++			&& (vertex.SplitConstants ? instanced_program.UniformBuffers <= 3
++				: instanced_program.UniformBuffers == 1)) {
+ 			SdlPipelineKey instanced_key;
+ 			std::string instanced_refusal;
+ 			if (Sdl_Pipeline_Key(states, call.Type, instanced_program.Shader, pixel_program->Shader, FVF,
+@@ -1855,8 +1898,14 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 			VertexPipelineDescription culled_description = instanced_description;
+ 			culled_description.InstancedCulled = true;
+ 			const SdlProgram &culled_program = Programs->Vertex_Program(culled_description);
++			// Legacy culled: the one block plus the cull params (2).  Split
++			// culled: material/frame/cull extent, the draw block dropped
++			// for instanced reads (2..4 by reflection).
+ 			if (culled_program.Shader != NULL && culled_program.StorageBuffers == 2
+-				&& culled_program.SamplerSlots == 0 && culled_program.UniformBuffers == 2) {
++				&& culled_program.SamplerSlots == 0
++				&& (vertex.SplitConstants
++					? (culled_program.UniformBuffers >= 2 && culled_program.UniformBuffers <= 4)
++					: culled_program.UniformBuffers == 2)) {
+ 				SdlPipelineKey culled_key;
+ 				std::string culled_refusal;
+ 				if (Sdl_Pipeline_Key(states, call.Type, culled_program.Shader, pixel_program->Shader, FVF,
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlConstants.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlConstants.h
+index 91f5c10..f118620 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlConstants.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlConstants.h
+@@ -35,6 +35,7 @@
+ #define SDLCONSTANTS_H
+ 
+ #include <cstddef>
++#include <cstring>
+ #include "Platform/WaterHullVisualLayout.h"
+ #include "Platform/ModernWaterMaterial.h"
+ #include "../../../../Libraries/Source/WWVegas/WW3D2/ffvertex.h" // MAXIMUM_VERTEX_STAGES, MAXIMUM_VERTEX_LIGHTS
+@@ -63,6 +64,61 @@ struct SdlPixelConstants
+ 	float AlphaReference[4];		///< .x is D3DRS_ALPHAREF as a whole level, 0 to 255
+ };
+ 
++// (1.31.4) The split vertex layout (ffvertex's SplitConstants): the same
++// fields as SdlVertexConstants, grouped by how often they change and
++// declared as three cbuffers -- DrawConstants at b0 (per object),
++// MaterialConstants at b1 (per material), FrameConstants at b2 (per
++// frame).  The backend pushes each only when its bytes change, so the
++// shared 816 bytes stop riding every draw's 1024.  The lights stay last
++// in theirs, so a program declaring fewer lights reads a prefix.
++struct SdlDrawConstants
++{
++	float WorldViewProjection[16];
++	float WorldView[16];
++	float NormalTransform[16];
++	float MaterialDiffuse[4];	///< the team colour lands here: per object, as the instance record has it
++};
++struct SdlMaterialConstants
++{
++	float TextureMatrix[MAXIMUM_VERTEX_STAGES][16];
++	float MaterialAmbient[4];
++	float MaterialSpecular[4];
++	float MaterialEmissive[4];
++	float MaterialPower[4];
++};
++struct SdlFrameConstants
++{
++	float GlobalAmbient[4];
++	float FogParameters[4];
++	float ViewportInverse[4];
++	float LightFields[MAXIMUM_VERTEX_LIGHTS][VERTEX_REGISTERS_PER_LIGHT][4];
++};
++static_assert(sizeof(SdlDrawConstants) == 208, "the DrawConstants block");
++static_assert(sizeof(SdlMaterialConstants) == 320, "the MaterialConstants block");
++static_assert(sizeof(SdlFrameConstants) == 496, "the FrameConstants block");
++static_assert(sizeof(SdlDrawConstants) + sizeof(SdlMaterialConstants) + sizeof(SdlFrameConstants)
++	== sizeof(SdlVertexConstants), "the split is the whole block, regrouped");
++
++/// Regroup one built block into its split thirds.  Build_Constants still
++/// fills the one struct; the split is a copy of its fields, nothing more.
++inline void Sdl_Split_Vertex_Constants(const SdlVertexConstants &whole,
++	SdlDrawConstants &draw, SdlMaterialConstants &material, SdlFrameConstants &frame)
++{
++	memcpy(draw.WorldViewProjection, whole.WorldViewProjection, sizeof(draw.WorldViewProjection));
++	memcpy(draw.WorldView, whole.WorldView, sizeof(draw.WorldView));
++	memcpy(draw.NormalTransform, whole.NormalTransform, sizeof(draw.NormalTransform));
++	memcpy(draw.MaterialDiffuse, whole.MaterialDiffuse, sizeof(draw.MaterialDiffuse));
++	memcpy(material.TextureMatrix, whole.TextureMatrix, sizeof(material.TextureMatrix));
++	memcpy(material.MaterialAmbient, whole.MaterialAmbient, sizeof(material.MaterialAmbient));
++	memcpy(material.MaterialSpecular, whole.MaterialSpecular, sizeof(material.MaterialSpecular));
++	memcpy(material.MaterialEmissive, whole.MaterialEmissive, sizeof(material.MaterialEmissive));
++	memcpy(material.MaterialPower, whole.MaterialPower, sizeof(material.MaterialPower));
++	memcpy(frame.GlobalAmbient, whole.GlobalAmbient, sizeof(frame.GlobalAmbient));
++	memcpy(frame.FogParameters, whole.FogParameters, sizeof(frame.FogParameters));
++	memcpy(frame.ViewportInverse, whole.ViewportInverse, sizeof(frame.ViewportInverse));
++	memcpy(frame.LightFields, whole.LightFields, sizeof(frame.LightFields));
++}
++
+ // Optional authored-surf wrapper. The original fixed-function prefix is byte-identical.
+ struct SdlShorePixelConstants
+ {
+@@ -121,10 +177,13 @@ static_assert(sizeof(SdlWaterVisualPixelConstants)==(WaterHullVisualLayout::Frag
+ 
+ // A generator adding a block must have an explicit recording/binding path. The mesh packet
+ // is the only four-block fragment layout; ordinary shaders cannot silently inherit its data.
++// A split vertex program (1.31.4) declares its three cbuffers at b0..b2 and
++// the recorder pushes exactly those; the count a program reflects may be
++// smaller when the compiler drops a block nothing reads, never larger.
+ inline bool Sdl_Draw_Uniform_Buffers_Supported(bool water_vertex, bool water_pixel,
+-	unsigned vertex_buffers, unsigned pixel_buffers)
++	unsigned vertex_buffers, unsigned pixel_buffers, bool split_vertex = false)
+ {
+-	return vertex_buffers<=(water_vertex?2u:1u)
++	return vertex_buffers<=(water_vertex?2u:(split_vertex?3u:1u))
+ 		&& (pixel_buffers<=1u || (water_pixel && pixel_buffers==4u));
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 2cd7091..166060b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -40,6 +40,7 @@
+ 
+ #include <stdint.h>
+ #include <string>
++#include <unordered_map>
+ #include <vector>
+ 
+ struct SDL_GPUBuffer;
+@@ -104,6 +105,19 @@ struct SdlRecordedDraw
+ 	int32_t BaseVertex;
+ 	uint32_t VertexConstants;			///< offsets into the batch's constant bytes (Constants)
+ 	uint32_t VertexConstantsSize;
++	// (1.31.4) The split vertex layout: VertexConstants then holds the
++	// 208-byte DrawConstants head, and these hold the MaterialConstants
++	// (b1) and FrameConstants (b2) blocks, each pushed only when its
++	// offset changes.  SplitUniformSlots is the vertex program's
++	// reflected uniform-buffer count: a block the compiler dropped
++	// because nothing reads it is never pushed.  All zero/false for a
++	// legacy draw, whose VertexConstants is the whole 1024-byte block.
++	uint32_t VertexMaterialConstants;
++	uint32_t VertexMaterialConstantsSize;
++	uint32_t VertexFrameConstants;
++	uint32_t VertexFrameConstantsSize;
++	uint32_t SplitUniformSlots = 0;
++	bool SplitVertexConstants = false;
+ 	uint32_t VertexWaterConstants;		///< water-only b1; aliases this draw's immutable pixel constants
+ 	uint32_t VertexWaterConstantsSize;
+ 	uint32_t PixelConstants;
+@@ -131,6 +145,14 @@ struct SdlRecordedDraw
+ 	float BoundsRadius = 0.0f;	///< zero: unknown, never culled
+ };
+ 
++/// (1.31.4) Whether the SRP-Batcher-style constant split runs: on unless
++/// ZH_CONST_SPLIT=0 or a gx-noconstsplit.flag sits in ZH_USER_DATA_DIR
++/// (the prof.flag pattern).  Decided once, said once on stderr.  The
++/// device asks it when it builds a vertex description; the batch asks it
++/// for the arena's content dedup, so the kill-switch turns both off
++/// together and the legacy path is the old code exactly.
++bool Sdl_Const_Split_Enabled();
++
+ struct SdlNativeDrawPacket { SdlTarget Target; SdlRecordedDraw Draw; const SdlNativeUniformBlock *Blocks; unsigned Count; };
+ 
+ class SdlGpuFrame
+@@ -222,7 +244,9 @@ public:
+ 	void Queue_Texture_Upload(SDL_GPUTexture * texture, unsigned int level, unsigned int width, unsigned int height,
+ 		uint32_t upload_offset, bool cycle);
+ 	/// A constant block's bytes, for stage 0 (vertex) or 1 (pixel); the same bytes as that stage's block
+-	/// before at the same slot share its offset, so the flush pushes only a change.
++	/// before at the same slot share its offset, so the flush pushes only a change.  With the constant
++	/// split on (1.31.4) the sharing is by content anywhere in the batch, not only against the last
++	/// block at the slot.
+ 	uint32_t Constants(unsigned int stage, const void * bytes, uint32_t size, unsigned int slot=0);
+ 	void Record_Draw(const SdlRecordedDraw & draw);
+ 	/// A GPU object nothing will record again, released once the batch that may use it has gone.
+@@ -289,6 +313,11 @@ public:
+ 		uint64_t IndirectCalls = 0, IndirectCommands = 0;	///< (c18) SDL indirect calls, and the commands they carried
+ 		uint64_t CulledGroups = 0, CulledOffered = 0;	///< (c18) groups the compute pass tested, and their instances
+ 		uint64_t CulledSampledOffered = 0, CulledSampledVisible = 0;	///< (c18) the readback sample: offered vs surviving instances
++		// (1.31.4) Uniform traffic, counted the same with the constant
++		// split on or off so the two runs compare: bytes handed to
++		// SDL_PushGPU*UniformData at replay, and bytes copied into the
++		// batch's constant arena at record time.
++		uint64_t UniformBytesPushed = 0, UniformBytesRecorded = 0;
+ 		unsigned Frames = 0;
+ 	};
+ 	DrawStats Take_Draw_Stats();
+@@ -946,6 +975,14 @@ private:
+ 	std::vector<ArenaByte> UploadBytes;
+ 	std::vector<ArenaByte> ConstantBytes;
+ 	uint32_t LastConstants[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS], LastConstantsSize[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS];
++	// (1.31.4) The constant arena's content index: FNV-1a over (stage,
++	// slot, size, bytes) to the arena ranges holding those bytes, so a
++	// block recorded before in this batch -- not only the immediately
++	// previous one -- shares its offset and is pushed once.  Cleared
++	// with the batch.  Used only while the constant split is on, so the
++	// kill-switch restores the old arena exactly.
++	struct ConstantEntry { uint32_t Offset; uint32_t Size; };
++	std::unordered_map<uint64_t, std::vector<ConstantEntry> > ConstantIndex;
+ 	std::vector<Upload> Uploads;
+ 	std::vector<SDL_GPUTexture *> DeadTextures;
+ 	std::vector<SDL_GPUBuffer *> DeadBuffers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index 9c84b51..20af8d9 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -117,13 +117,70 @@ uint32_t SdlGpuFrame::Constants(unsigned int stage, const void * bytes, uint32_t
+ 	if (LastConstantsSize[stage][slot] == size && memcmp(&ConstantBytes[LastConstants[stage][slot]], bytes, size) == 0) {
+ 		return LastConstants[stage][slot];
+ 	}
++	// (1.31.4) With the constant split on, equal bytes anywhere earlier in
++	// this batch share their offset, not only the last block at the slot:
++	// alternating draws that share pixel constants, and split draws that
++	// share a material or frame block, stop re-copying them into the
++	// arena, and the flush's push-on-change then pushes each distinct
++	// block once.  The hash only finds candidates; the memcmp decides.
++	uint64_t hash = 0;
++	if (Sdl_Const_Split_Enabled()) {
++		hash = 14695981039346656037ull;
++		hash = (hash ^ (uint64_t)(stage * 8 + slot)) * 1099511628211ull;
++		hash = (hash ^ (uint64_t)size) * 1099511628211ull;
++		const uint8_t *data = (const uint8_t *)bytes;
++		for (uint32_t i = 0; i < size; ++i)
++			hash = (hash ^ (uint64_t)data[i]) * 1099511628211ull;
++		const auto found = ConstantIndex.find(hash);
++		if (found != ConstantIndex.end()) {
++			for (const ConstantEntry &entry : found->second) {
++				if (entry.Size == size && memcmp(&ConstantBytes[entry.Offset].Value, bytes, size) == 0) {
++					LastConstants[stage][slot] = entry.Offset;
++					LastConstantsSize[stage][slot] = size;
++					return entry.Offset;
++				}
++			}
++		}
++	}
+ 	uint32_t offset = 0;
+ 	memcpy(grow(ConstantBytes, size, offset), bytes, size);
++	DrawStatsAccum.UniformBytesRecorded += size;
+ 	LastConstants[stage][slot] = offset;
+ 	LastConstantsSize[stage][slot] = size;
++	if (Sdl_Const_Split_Enabled())
++		ConstantIndex[hash].push_back({offset, size});
+ 	return offset;
+ }
+ 
++bool Sdl_Const_Split_Enabled()
++{
++	// Decided once, said once: ZH_CONST_SPLIT=0, or gx-noconstsplit.flag
++	// in the run-log folder (prof.flag's pattern, SdlPostProcess), turns
++	// the split off and the legacy single block runs exactly as before.
++	static const bool enabled = [] {
++		const char *env = getenv("ZH_CONST_SPLIT");
++		if (env != NULL && strcmp(env, "0") == 0) {
++			fprintf(stderr, "SdlGpuFrame: constant split off (ZH_CONST_SPLIT=0)\n");
++			return false;
++		}
++		const char *dir = getenv("ZH_USER_DATA_DIR");
++		if (dir != NULL && *dir != '\0') {
++			const std::string base(dir);
++			const std::string paths[2] = {base + "/gx-noconstsplit.flag", base + "/../gx-noconstsplit.flag"};
++			for (const std::string &path : paths) {
++				if (FILE *f = fopen(path.c_str(), "rb")) {
++					fclose(f);
++					fprintf(stderr, "SdlGpuFrame: constant split off (gx-noconstsplit.flag)\n");
++					return false;
++				}
++			}
++		}
++		fprintf(stderr, "SdlGpuFrame: constant split on (ZH_CONST_SPLIT=0 or gx-noconstsplit.flag disables)\n");
++		return true;
++	}();
++	return enabled;
++}
++
+ void SdlGpuFrame::Clear_Rect(int x, int y, int width, int height, bool colour, bool depth, bool stencil, uint32_t argb,
+ 	float z, uint32_t stencil_value)
+ {
+@@ -285,6 +342,9 @@ void SdlGpuFrame::Append_Native_Draw(const SdlTarget &target, const SdlRecordedD
+ {
+ 	SdlRecordedDraw draw=source;
+ 	draw.VertexConstants=draw.VertexConstantsSize=draw.VertexWaterConstants=draw.VertexWaterConstantsSize=0;
++	draw.VertexMaterialConstants=draw.VertexMaterialConstantsSize=0;
++	draw.VertexFrameConstants=draw.VertexFrameConstantsSize=0;
++	draw.SplitUniformSlots=0; draw.SplitVertexConstants=false;
+ 	draw.PixelConstants=draw.PixelConstantsSize=0;
+ 	memset(draw.PixelWaterConstants,0,sizeof(draw.PixelWaterConstants));
+ 	memset(draw.PixelWaterConstantsSize,0,sizeof(draw.PixelWaterConstantsSize));
+@@ -342,6 +402,7 @@ void SdlGpuFrame::End_Batch()
+ 	StreamBytes.clear();
+ 	UploadBytes.clear();
+ 	ConstantBytes.clear();
++	ConstantIndex.clear();
+ 	memset(LastConstants,0,sizeof(LastConstants));memset(LastConstantsSize,0,sizeof(LastConstantsSize));
+ 	Uploads.clear();
+ 	// The batch that could use these has been submitted: SDL keeps each until the GPU is done with it.
+@@ -570,6 +631,10 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 	// the rest of the command buffer), so those are tracked for the whole batch.
+ 	const SdlRecordedDraw * last = NULL;
+ 	uint32_t pushed_vertex = 0xFFFFFFFFu, pushed_water_vertex = 0xFFFFFFFFu, pushed_pixel = 0xFFFFFFFFu;
++	// (1.31.4) The split blocks' pushed offsets, tracked the same way:
++	// a material or frame block is pushed once per distinct offset in
++	// the command buffer, however many draws share it.
++	uint32_t pushed_material = 0xFFFFFFFFu, pushed_frame = 0xFFFFFFFFu;
+ 	uint32_t pushed_water_pixel[SdlRecordedDraw::WATER_PIXEL_BLOCKS];
+ 	memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
+ 
+@@ -621,6 +686,12 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 					if (da.First != db.First) return da.First < db.First;
+ 					if (da.Count != db.Count) return da.Count < db.Count;
+ 					if (da.BaseVertex != db.BaseVertex) return da.BaseVertex < db.BaseVertex;
++					// (1.31.4) The shared split blocks before the per-draw
++					// head, so draws sharing a material or frame block
++					// cluster and its push happens once.  Legacy draws
++					// carry zeroes here and order as before.
++					if (da.VertexMaterialConstants != db.VertexMaterialConstants) return da.VertexMaterialConstants < db.VertexMaterialConstants;
++					if (da.VertexFrameConstants != db.VertexFrameConstants) return da.VertexFrameConstants < db.VertexFrameConstants;
+ 					if (da.VertexConstants != db.VertexConstants) return da.VertexConstants < db.VertexConstants;
+ 					return da.PixelConstants < db.PixelConstants;
+ 				});
+@@ -688,14 +759,29 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			return d.SortableOpaque && d.InstancedPipeline != NULL && d.IndexSize != 0
+ 				&& d.VertexBuffer != NULL && d.IndexBuffer != NULL
+ 				&& d.VertexStorageCount == 0 && d.VertexSamplerCount == 0
+-				&& d.VertexConstantsSize == kBlockSize;
++				&& (d.SplitVertexConstants
++					? (d.VertexConstantsSize == (uint32_t)sizeof(SdlDrawConstants)
++						&& d.VertexMaterialConstantsSize == (uint32_t)sizeof(SdlMaterialConstants)
++						&& d.VertexFrameConstantsSize == (uint32_t)sizeof(SdlFrameConstants))
++					: d.VertexConstantsSize == kBlockSize);
+ 		};
+ 		auto constants_match = [this](const SdlRecordedDraw &a, const SdlRecordedDraw &b) {
++			if (a.SplitVertexConstants != b.SplitVertexConstants) return false;
+ 			if (a.PixelConstantsSize != b.PixelConstantsSize) return false;
+ 			if (a.PixelConstantsSize != 0
+ 				&& memcmp(&ConstantBytes[a.PixelConstants].Value, &ConstantBytes[b.PixelConstants].Value,
+ 					a.PixelConstantsSize) != 0)
+ 				return false;
++			if (a.SplitVertexConstants) {
++				// The shared ranges are the material and frame blocks
++				// whole: the per-object fields all live in the head.
++				return memcmp(&ConstantBytes[a.VertexMaterialConstants].Value,
++						&ConstantBytes[b.VertexMaterialConstants].Value,
++						sizeof(SdlMaterialConstants)) == 0
++					&& memcmp(&ConstantBytes[a.VertexFrameConstants].Value,
++						&ConstantBytes[b.VertexFrameConstants].Value,
++						sizeof(SdlFrameConstants)) == 0;
++			}
+ 			const uint8_t *ca = &ConstantBytes[a.VertexConstants].Value;
+ 			const uint8_t *cb = &ConstantBytes[b.VertexConstants].Value;
+ 			return memcmp(ca + kSharedA, cb + kSharedA, kDiffuse - kSharedA) == 0
+@@ -743,10 +829,20 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 					const SdlRecordedDraw &d = Draws[Commands[order[m]].Draw];
+ 					const uint8_t *block = &ConstantBytes[d.VertexConstants].Value;
+ 					SdlInstanceRecord record;
+-					memcpy(record.WorldViewProjection, block + offsetof(SdlVertexConstants, WorldViewProjection), 64);
+-					memcpy(record.WorldView, block + offsetof(SdlVertexConstants, WorldView), 64);
+-					memcpy(record.NormalRows, block + offsetof(SdlVertexConstants, NormalTransform), 48);
+-					memcpy(record.MaterialDiffuse, block + kDiffuse, 16);
++					if (d.SplitVertexConstants) {
++						// The head block holds the record's four fields
++						// in its own order (SdlDrawConstants).
++						memcpy(record.WorldViewProjection, block + offsetof(SdlDrawConstants, WorldViewProjection), 64);
++						memcpy(record.WorldView, block + offsetof(SdlDrawConstants, WorldView), 64);
++						memcpy(record.NormalRows, block + offsetof(SdlDrawConstants, NormalTransform), 48);
++						memcpy(record.MaterialDiffuse, block + offsetof(SdlDrawConstants, MaterialDiffuse), 16);
++					}
++					else {
++						memcpy(record.WorldViewProjection, block + offsetof(SdlVertexConstants, WorldViewProjection), 64);
++						memcpy(record.WorldView, block + offsetof(SdlVertexConstants, WorldView), 64);
++						memcpy(record.NormalRows, block + offsetof(SdlVertexConstants, NormalTransform), 48);
++						memcpy(record.MaterialDiffuse, block + kDiffuse, 16);
++					}
+ 					record.Bounds[0] = d.BoundsCenter[0];
+ 					record.Bounds[1] = d.BoundsCenter[1];
+ 					record.Bounds[2] = d.BoundsCenter[2];
+@@ -1084,9 +1180,11 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			SDL_PushGPUFragmentUniformData(commands, 0, values, 16);
+ 			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+ 			DrawStatsAccum.UniformPushes += 2; ++DrawStatsAccum.Draws; ++IssuedDrawsTotal; DrawStatsAccum.Vertices += 3;
++			DrawStatsAccum.UniformBytesPushed += sizeof(values) + 16;
+ 			// Everything the draws set is the clear's now: the next draw binds it all again.
+ 			last = NULL;
+ 			pushed_vertex = pushed_water_vertex = pushed_pixel = 0xFFFFFFFFu;
++			pushed_material = pushed_frame = 0xFFFFFFFFu;
+ 			memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
+ 			continue;
+ 		}
+@@ -1157,11 +1255,16 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 				SDL_GPUBuffer *storage[2] = { InstanceBuffer, VisibleBuffer };
+ 				SDL_BindGPUVertexStorageBuffers(pass, 0, storage, 2);
+ 				const uint32_t cull_params[4] = { group->Base, 0, 0, 0 };
+-				SDL_PushGPUVertexUniformData(commands, 1, cull_params, sizeof(cull_params));
++				// b1 in the legacy layout; b3 under the constant split,
++				// whose material/frame blocks own b1/b2 (ffvertex agrees).
++				SDL_PushGPUVertexUniformData(commands, draw.SplitVertexConstants ? 3 : 1,
++					cull_params, sizeof(cull_params));
+ 				++DrawStatsAccum.UniformPushes;
+-				// b1 no longer holds a water block: the next water draw
+-				// must push its own again.
+-				pushed_water_vertex = 0xFFFFFFFFu;
++				if (!draw.SplitVertexConstants) {
++					// b1 no longer holds a water block: the next water draw
++					// must push its own again.
++					pushed_water_vertex = 0xFFFFFFFFu;
++				}
+ 			}
+ 			else {
+ 				SDL_BindGPUVertexStorageBuffers(pass, 0, &InstanceBuffer, 1);
+@@ -1179,21 +1282,55 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			SDL_BindGPUVertexSamplers(pass, 0, bindings, draw.VertexSamplerCount);
+ 			++DrawStatsAccum.SamplerBinds;
+ 		}
+-		if (draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
++		if (draw.SplitVertexConstants) {
++			// The head rides the draw (208 bytes, not 1024); the material
++			// and frame blocks ride their content, pushed once per
++			// distinct offset in this command buffer.  An instanced group
++			// reads its per-object fields from the instance records, so
++			// its head is never pushed.  A slot the program reflected
++			// away (a block nothing reads) is not pushed either.
++			if (group == NULL && draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
++				SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize);
++				++DrawStatsAccum.UniformPushes; DrawStatsAccum.UniformBytesPushed += draw.VertexConstantsSize;
++				pushed_vertex = draw.VertexConstants;
++			}
++			if (draw.SplitUniformSlots > 1 && draw.VertexMaterialConstantsSize != 0
++				&& draw.VertexMaterialConstants != pushed_material) {
++				SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexMaterialConstants], draw.VertexMaterialConstantsSize);
++				++DrawStatsAccum.UniformPushes; DrawStatsAccum.UniformBytesPushed += draw.VertexMaterialConstantsSize;
++				pushed_material = draw.VertexMaterialConstants;
++				pushed_water_vertex = 0xFFFFFFFFu;	///< slot 1 held the water block; it holds material now
++			}
++			if (draw.SplitUniformSlots > 2 && draw.VertexFrameConstantsSize != 0
++				&& draw.VertexFrameConstants != pushed_frame) {
++				SDL_PushGPUVertexUniformData(commands, 2, &ConstantBytes[draw.VertexFrameConstants], draw.VertexFrameConstantsSize);
++				++DrawStatsAccum.UniformPushes; DrawStatsAccum.UniformBytesPushed += draw.VertexFrameConstantsSize;
++				pushed_frame = draw.VertexFrameConstants;
++			}
++		}
++		else if (draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
+ 			SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize); ++DrawStatsAccum.UniformPushes;
++			DrawStatsAccum.UniformBytesPushed += draw.VertexConstantsSize;
+ 			pushed_vertex = draw.VertexConstants;
+ 		}
+ 		if (draw.VertexWaterConstantsSize != 0 && draw.VertexWaterConstants != pushed_water_vertex) {
+ 			SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexWaterConstants], draw.VertexWaterConstantsSize); ++DrawStatsAccum.UniformPushes;
++			DrawStatsAccum.UniformBytesPushed += draw.VertexWaterConstantsSize;
+ 			pushed_water_vertex = draw.VertexWaterConstants;
++			// Slot 1 is the split layout's material block too: the water
++			// block just replaced it, so the next split draw pushes its
++			// material again whatever offset it remembers.
++			pushed_material = 0xFFFFFFFFu;
+ 		}
+ 		if (draw.PixelConstantsSize != 0 && draw.PixelConstants != pushed_pixel) {
+ 			SDL_PushGPUFragmentUniformData(commands, 0, &ConstantBytes[draw.PixelConstants], draw.PixelConstantsSize); ++DrawStatsAccum.UniformPushes;
++			DrawStatsAccum.UniformBytesPushed += draw.PixelConstantsSize;
+ 			pushed_pixel = draw.PixelConstants;
+ 		}
+ 		for(unsigned block=0;block<SdlRecordedDraw::WATER_PIXEL_BLOCKS;++block) {
+ 			if(draw.PixelWaterConstantsSize[block]!=0 && draw.PixelWaterConstants[block]!=pushed_water_pixel[block]) {
+ 				SDL_PushGPUFragmentUniformData(commands,block+1,&ConstantBytes[draw.PixelWaterConstants[block]],draw.PixelWaterConstantsSize[block]); ++DrawStatsAccum.UniformPushes;
++				DrawStatsAccum.UniformBytesPushed += draw.PixelWaterConstantsSize[block];
+ 				pushed_water_pixel[block]=draw.PixelWaterConstants[block];
+ 			}
+ 		}
+@@ -1215,6 +1352,8 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 					|| next.IndexSize != draw.IndexSize || next.BaseVertex != draw.BaseVertex
+ 					|| next.InstanceCount != draw.InstanceCount
+ 					|| next.VertexConstants != draw.VertexConstants || next.VertexConstantsSize != draw.VertexConstantsSize
++					|| next.VertexMaterialConstants != draw.VertexMaterialConstants || next.VertexMaterialConstantsSize != draw.VertexMaterialConstantsSize
++					|| next.VertexFrameConstants != draw.VertexFrameConstants || next.VertexFrameConstantsSize != draw.VertexFrameConstantsSize
+ 					|| next.PixelConstants != draw.PixelConstants || next.PixelConstantsSize != draw.PixelConstantsSize
+ 					|| next.SamplerCount != draw.SamplerCount
+ 					|| memcmp(next.Textures, draw.Textures, sizeof(draw.Textures[0]) * draw.SamplerCount) != 0
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+index 46c3c8e..d38ae24 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+@@ -99,9 +99,10 @@ struct SdlPostProcess::Impl
+             const SdlGpuFrame::DrawStats ds = Owner->Take_Draw_Stats();
+             if (ds.Frames) {
+                 const double f = (double)ds.Frames;
+-                std::fprintf(stderr, "[prof] scene draws/frame %.1f indexed %.1f instances %.1f vertices %.0f pipeline-binds %.1f sampler-binds %.1f uniform-pushes %.1f clear-rects %.1f instanced-groups %.1f instanced-members %.1f (frames %u)\n",
++                std::fprintf(stderr, "[prof] scene draws/frame %.1f indexed %.1f instances %.1f vertices %.0f pipeline-binds %.1f sampler-binds %.1f uniform-pushes %.1f uniform-bytes %.0f uniform-recorded %.0f clear-rects %.1f instanced-groups %.1f instanced-members %.1f (frames %u)\n",
+                     ds.Draws / f, ds.IndexedDraws / f, ds.Instances / f, ds.Vertices / f,
+-                    ds.PipelineBinds / f, ds.SamplerBinds / f, ds.UniformPushes / f, ds.ClearRects / f,
++                    ds.PipelineBinds / f, ds.SamplerBinds / f, ds.UniformPushes / f,
++                    ds.UniformBytesPushed / f, ds.UniformBytesRecorded / f, ds.ClearRects / f,
+                     ds.InstancedGroups / f, ds.InstancedMembers / f, ds.Frames);
+                 if (ds.IndirectCommands || ds.CulledOffered) {
+                     const double culled_pct = ds.CulledSampledOffered
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp
+index ed3a9b3..3cf5799 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp
+@@ -336,6 +336,60 @@ static void append_constants_d3d11(std::string & hlsl,
+ 	// rows.  HLSL's default is by columns, so without this each one arrives transposed and the
+ 	// whole world is drawn through the wrong basis - which is not subtly wrong, it is a screen with
+ 	// nothing recognisable on it.
++	if (description.SplitConstants) {
++		// The split layout (1.31.4): the same fields under the same names,
++		// grouped by how often they change, so the body below reads them
++		// exactly as it reads the one block.  DrawConstants is what varies
++		// per object -- the three matrices and MaterialDiffuse, where the
++		// team colour lands, the same four fields the instance record
++		// carries.  MaterialConstants is per material, FrameConstants per
++		// frame; the lights stay last in theirs, so a program declaring
++		// fewer lights still reads a prefix of the pushed block.
++		hlsl +=
++			"cbuffer DrawConstants : register(b0)\n"
++			"{\n"
++			"    row_major float4x4 WorldViewProjection;\n"
++			"    row_major float4x4 WorldView;\n"
++			"    row_major float4x4 NormalTransform;\n"
++			"    float4 MaterialDiffuse;\n"
++			"};\n"
++			"cbuffer MaterialConstants : register(b1)\n"
++			"{\n";
++
++		for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
++			char matrix[64];
++			snprintf(matrix, sizeof(matrix), "    row_major float4x4 TextureMatrix%u;\n", stage);
++			hlsl += matrix;
++		}
++
++		hlsl +=
++			"    float4 MaterialAmbient;\n"
++			"    float4 MaterialSpecular;\n"
++			"    float4 MaterialEmissive;\n"
++			"    float4 MaterialPower;\n"
++			"};\n"
++			"cbuffer FrameConstants : register(b2)\n"
++			"{\n"
++			"    float4 GlobalAmbient;\n"
++			"    float4 FogParameters;\n"
++			"    float4 ViewportInverse;\n";
++
++		for (unsigned index = 0; index < description.LightCount; ++index) {
++			char line[1024];
++			snprintf(line, sizeof(line),
++				"    float4 Light%uPosition;\n"
++				"    float4 Light%uDirection;\n"
++				"    float4 Light%uDiffuse;\n"
++				"    float4 Light%uSpecular;\n"
++				"    float4 Light%uAttenuation;\n"
++				"    float4 Light%uSpot;\n"
++				"    float4 Light%uAmbient;\n",
++				index, index, index, index, index, index, index);
++			hlsl += line;
++		}
++		hlsl += "};\n";
++	}
++	else {
+ 	hlsl +=
+ 		"cbuffer VertexPipeline : register(b0)\n"
+ 		"{\n"
+@@ -373,6 +427,7 @@ static void append_constants_d3d11(std::string & hlsl,
+ 		hlsl += line;
+ 	}
+ 	hlsl += "};\n";
++	}
+ 
+ 	if (description.InstancedMatrices) {
+ 		// The per-instance record (1.31.4): the four block fields that vary
+@@ -398,12 +453,15 @@ static void append_constants_d3d11(std::string & hlsl,
+ 			"StructuredBuffer<SdlInstanceRecord> SdlInstances : register(t0);\n";
+ 		if (description.InstancedCulled) {
+ 			// The culling indirection (c18): the compute pass compacted the
+-			// surviving record indices into SdlVisible at the group's base,
+-			// which rides b1 -- the water vertex block's slot, empty on
+-			// every draw that can instance.
++			// surviving record indices into SdlVisible at the group's base.
++			// The base rides b1 -- the water vertex block's slot, empty on
++			// every draw that can instance -- or b3 under the constant
++			// split, whose material and frame blocks own b1 and b2.
++			hlsl += "StructuredBuffer<uint> SdlVisible : register(t1);\n";
++			hlsl += description.SplitConstants
++				? "cbuffer SdlCullParams : register(b3)\n"
++				: "cbuffer SdlCullParams : register(b1)\n";
+ 			hlsl +=
+-				"StructuredBuffer<uint> SdlVisible : register(t1);\n"
+-				"cbuffer SdlCullParams : register(b1)\n"
+ 				"{\n"
+ 				"    uint SdlVisibleBase;\n"
+ 				"    uint3 SdlCullPad;\n"
+@@ -577,6 +635,14 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
+ 	if (description.InstancedCulled && !description.InstancedMatrices) {
+ 		return false;
+ 	}
++	// The constant split declares three cbuffers: the D3D9 profile has one
++	// register file to declare them in, and a pretransformed program reads
++	// only the viewport reciprocal out of the frame block, so splitting it
++	// would buy two empty pushes for a handful of screen-space draws.
++	if (description.SplitConstants
++		&& (target == VERTEX_SHADER_TARGET_D3D9 || is_pretransformed(description.FVF))) {
++		return false;
++	}
+ 
+ 	// A pre-transformed vertex has been through the transform, the lighting and the coordinate
+ 	// generation already: its position is in pixels, its colour is in the vertex, and D3D9 reads
+@@ -871,5 +937,8 @@ std::string VertexShader_Key(const VertexPipelineDescription & description)
+ 	if (description.InstancedCulled) {
+ 		key += ":C";
+ 	}
++	if (description.SplitConstants) {
++		key += ":S";
++	}
+ 	return key;
+ }
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.h
+index 293e452..1e60cd3 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/ffvertex.h
+@@ -180,6 +180,22 @@ struct VertexPipelineDescription
+ 	// disqualifies the draw).  Meaningless without InstancedMatrices, and
+ 	// refused with it unset.
+ 	bool InstancedCulled = false;
++	// (1.31.4) SRP-Batcher-style constant split: the one VertexPipeline block
++	// is declared as three cbuffers by how often their fields change --
++	// DrawConstants (b0: the three transform matrices and MaterialDiffuse,
++	// 208 bytes, per object), MaterialConstants (b1: the texture matrices
++	// and the material colours but diffuse, 320 bytes, per material) and
++	// FrameConstants (b2: the scene ambient, fog, the viewport reciprocal
++	// and the lights, per frame).  The field names are the block's own, so
++	// the body reads them unchanged; only the declarations move.  The
++	// backend pushes each block only when its bytes change, which is where
++	// the saving is: the shared 816 bytes stop riding every draw.  SDL3 GPU
++	// only, like InstancedMatrices: the D3D9 profile has one register file
++	// and the D3D11 backend never asks.  A pretransformed program is
++	// refused too -- it reads only the viewport reciprocal, and screen-space
++	// draws are few and cheap.  Initialised here for a caller that fills
++	// the rest field by field.
++	bool SplitConstants = false;
+ };
+ 
+ // Which profile the generated text is for.  The two differ in the output semantic and in how the

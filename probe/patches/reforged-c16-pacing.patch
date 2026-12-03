@@ -1,0 +1,52 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index 66b65bc..6710026 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -648,12 +648,46 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 		Sdl_Creation_Log_Flush();
+ 	}
+ 	const bool timing = Timing_Is_Asked();
++	// (1.31.4) Present pacing: on a relaxed present mode a frame that
++	// finishes early is shown at once, so light scenes judder (an 8 ms
++	// frame, then a 25 ms one) even at a high average rate.  Hold the
++	// present to a steady phase -- one refresh interval after the last
++	// present ended, less a millisecond for the submit -- so shown
++	// frames land evenly, the way a classic 60 Hz game feels.  A frame
++	// that is already late presents immediately; the phase re-anchors
++	// on its actual end, so no drift accumulates.  GX_PACING=0 off.
++	static const bool pacing = []() {
++		const char * off = getenv("GX_PACING");
++		return off == NULL || off[0] != '0';
++	}();
++	static Uint64 last_present_end = 0;
++	static Uint64 interval_ns = 0;
++	if (pacing) {
++		if (interval_ns == 0) {
++			const SDL_DisplayMode * mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
++			const double hz = mode != NULL && mode->refresh_rate > 0.0f ? (double)mode->refresh_rate : 60.0;
++			interval_ns = (Uint64)(1000000000.0 / hz);
++		}
++		if (last_present_end != 0) {
++			const Uint64 target = last_present_end + interval_ns - 1000000ULL;
++			Uint64 now = SDL_GetTicksNS();
++			if (now < target) {
++				const Uint64 sleep_ns = target - now;
++				if (sleep_ns > 700000ULL) {
++					SDL_DelayPrecise(sleep_ns - 700000ULL);
++				}
++				while (SDL_GetTicksNS() < target) {
++				}
++			}
++		}
++	}
+ 	// (1.31.3) The present is always timed (two timestamps): the governor
+ 	// and the [bench] window feed from it in normal play, not only under
+ 	// ZH_GPU_TIMING.  The detailed Timing_Present still runs only when asked.
+ 	const Uint64 present_start = SDL_GetTicksNS();
+ 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
+-	const double present_ms = (double)(SDL_GetTicksNS() - present_start) / 1.0e6;
++	last_present_end = SDL_GetTicksNS();
++	const double present_ms = (double)(last_present_end - present_start) / 1.0e6;
+ 	// (1.31.4) The bench window counts draws issued, not recorded: merging
+ 	// and instancing fold recorded draws at replay, and the mean is read
+ 	// against exactly that collapse.

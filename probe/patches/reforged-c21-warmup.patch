@@ -1,0 +1,608 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 542c0be..08c10ea 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -280,6 +280,14 @@ public:
+ 	bool Terrain_Lighting_Receives(int pixelProgram, const struct SdlTarget &target) const;
+ 	void Build_Terrain_Light_View(struct SdlEnginePixelConstants &constants) const;
+ 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
++	/// (1.31.4) Load-time warm-up (Platform/RenderWarmup.h): discard the
++	/// recorded frame without presenting or feeding the governor, sweep
++	/// the managed textures into the mirror under a time budget, build
++	/// the present pipelines, and report the caches' built counts.
++	void Warmup_Discard_Frame();
++	unsigned Warmup_Sweep_Textures(double budget_ms, double &spent_ms);
++	void Warmup_Present_Pipelines();
++	void Warmup_Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) const;
+ 	/// Draws recorded on the GPU, and the draws refused, by reason.
+ 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
+ 	const std::map<std::string, unsigned int> & Draw_Refusals() const { return DrawRefusals; }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+new file mode 100644
+index 0000000..64c11a9
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+@@ -0,0 +1,212 @@
++/*
++**	Copyright 2026 İlyas Akın
++**	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++** (1.31.4) The device half of the load-time warm-up (Platform/RenderWarmup.h):
++** discarded frames, the texture sweep, the present pipelines, and the
++** caches' counts for the log line.  The display renders the loaded scene
++** through the ordinary draw path; everything a draw would have compiled or
++** uploaded on first use happens then, inside the load, under the same keys
++** gameplay draws hit later -- the warm-up never builds a key of its own.
++*/
++
++#include "PosixDevice9.h"
++#include "SdlGpuFrame.h"
++#include "SdlPipelineCache.h"
++#include "SdlProgramCache.h"
++#include "SdlResourceMirror.h"
++#include "Platform/RenderWarmup.h"
++#include "dx8texman.h"
++#include "texture.h"
++#include "textureloader.h"
++
++#include <SDL3/SDL.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++namespace {
++
++// ZH_WARMUP=0, or gx-nowarmup.flag beside the run log (the prof.flag
++// pattern: ZH_USER_DATA_DIR, then its parent), turns the warm-up off.
++// Checked once: the flag is a launch-time choice, like prof.flag.
++bool warmup_enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		enabled = 1;
++		const char *env = std::getenv("ZH_WARMUP");
++		if (env != NULL && env[0] == '0') {
++			enabled = 0;
++		}
++		else {
++			const char *dir = std::getenv("ZH_USER_DATA_DIR");
++			if (dir != NULL && *dir != '\0') {
++				const std::string base(dir);
++				const std::string paths[2] = { base + "/gx-nowarmup.flag", base + "/../gx-nowarmup.flag" };
++				for (const std::string &path : paths) {
++					if (std::FILE *f = std::fopen(path.c_str(), "rb")) {
++						std::fclose(f);
++						enabled = 0;
++						break;
++					}
++				}
++			}
++		}
++		if (!enabled) {
++			std::fprintf(stderr, "[warmup] disabled (%s)\n",
++				env != NULL && env[0] == '0' ? "ZH_WARMUP=0" : "gx-nowarmup.flag");
++		}
++	}
++	return enabled != 0;
++}
++
++void collect_texture(TextureBaseClass *tex, void *context)
++{
++	if (tex != NULL) {
++		static_cast<std::vector<TextureBaseClass *> *>(context)->push_back(tex);
++	}
++}
++
++double elapsed_ms(Uint64 start_ns)
++{
++	return (double)(SDL_GetTicksNS() - start_ns) / 1.0e6;
++}
++
++} // namespace
++
++void PosixDevice9::Warmup_Discard_Frame()
++{
++	if (Gpu == NULL) {
++		return;
++	}
++	Gpu->Discard_Frame();
++	// The warm draws were issued for real, so the monotonic issued count
++	// moved; re-base the [bench] window's delta and drain the census, or
++	// the first gameplay window reports the warm-up's draws as its own.
++	TimingIssuedAtPresent = Gpu->Issued_Draws_Total();
++	(void)Gpu->Take_Draw_Stats();
++}
++
++unsigned PosixDevice9::Warmup_Sweep_Textures(double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	if (Gpu == NULL || Mirrors == NULL) {
++		return 0;
++	}
++	const Uint64 start = SDL_GetTicksNS();
++
++	// Collect first: foreground loading creates D3D textures (and may retire
++	// load tasks), and the sweep must not walk a list that is changing.
++	std::vector<TextureBaseClass *> textures;
++	DX8TextureManagerClass::For_Each_Managed_Texture(collect_texture, &textures);
++
++	// Load what the background loader has not reached yet, inside the load
++	// rather than across the match's first minutes.  The flush drains the
++	// queues the requests just fed (and whatever the background thread
++	// still holds); it is the one uninterruptible step, and it is bounded
++	// by the textures' own load time.
++	for (TextureBaseClass *tex : textures) {
++		if (!tex->Is_Initialized()) {
++			TextureLoader::Request_Foreground_Loading(tex);
++		}
++	}
++	TextureLoader::Flush_Pending_Load_Tasks();
++
++	unsigned warmed = 0;
++	for (TextureBaseClass *tex : textures) {
++		if (elapsed_ms(start) >= budget_ms) {
++			break;
++		}
++		IDirect3DBaseTexture9 *base = tex->Peek_D3D_Base_Texture();
++		if (base == NULL || base->GetType() != D3DRTYPE_TEXTURE) {
++			continue;
++		}
++		// Render targets and depth textures are the GPU's own surfaces (the
++		// mirror's Surface path owns them); dynamic textures change every
++		// frame, so an upload now is stale before it is read.  Neither
++		// gains anything from an early upload.
++		D3DSURFACE_DESC desc;
++		if (!Render_Succeeded(static_cast<IDirect3DTexture9 *>(base)->GetLevelDesc(0, &desc))
++			|| (desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0) {
++			continue;
++		}
++		std::string refusal;
++		if (Mirrors->Texture(base, refusal) != NULL) {
++			++warmed;
++		}
++	}
++	// Submit the queued uploads now, so the copies are on the GPU before
++	// the first presented frame records a draw against them.
++	Gpu->Flush();
++	spent_ms = elapsed_ms(start);
++	return warmed;
++}
++
++void PosixDevice9::Warmup_Present_Pipelines()
++{
++	if (Gpu != NULL) {
++		Gpu->Warmup_Present_Pipelines();
++	}
++}
++
++void PosixDevice9::Warmup_Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) const
++{
++	programs = Programs != NULL ? Programs->Programs_Built() : 0;
++	pipelines = Pipelines != NULL ? Pipelines->Pipelines_Built() : 0;
++	textures = Mirrors != NULL ? Mirrors->Textures_Uploaded() : 0;
++}
++
++namespace RenderWarmup {
++
++bool Enabled(IDirect3DDevice9 *device)
++{
++	return device != NULL && warmup_enabled();
++}
++
++void DiscardFrame(IDirect3DDevice9 *device)
++{
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Discard_Frame();
++	}
++}
++
++unsigned SweepTextures(IDirect3DDevice9 *device, double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Sweep_Textures(budget_ms, spent_ms) : 0;
++}
++
++void PresentPipelines(IDirect3DDevice9 *device)
++{
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Present_Pipelines();
++	}
++}
++
++void Counts(IDirect3DDevice9 *device, unsigned &programs, unsigned &pipelines, unsigned &textures)
++{
++	programs = pipelines = textures = 0;
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Counts(programs, pipelines, textures);
++	}
++}
++
++} // namespace RenderWarmup
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 3748598..b852839 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -3855,6 +3855,25 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ 	return GammaPipeline;
+ }
+ 
++// (1.31.4) The present pass's pipelines, built inside the load instead of
++// inside the first presented frame.  The rotated pipeline caches one mode,
++// so both rotated vertex programs are compiled (the expensive half) and
++// the mode this swapchain's orientation asks for is built last, leaving
++// it the cached one.
++void SdlGpuFrame::Warmup_Present_Pipelines()
++{
++	if (GpuDevice == NULL || Window == NULL) {
++		return;
++	}
++	const unsigned int format = (unsigned int)SDL_GetGPUSwapchainTextureFormat(GpuDevice, Window);
++	Gamma_Pipeline(format);
++	int width = 0, height = 0;
++	SDL_GetWindowSizeInPixels(Window, &width, &height);
++	const int mode = Present_Rotate_Mode((unsigned int)width, (unsigned int)height);
++	Gamma_Rotate_Pipeline(format, mode == 270 ? 90 : 270);
++	Gamma_Rotate_Pipeline(format, mode == 270 ? 270 : 90);
++}
++
+ // The three ramps as a 256 x 1 R16G16B16A16 texture, uploaded only when they change.
+ bool SdlGpuFrame::Upload_Ramp(SDL_GPUCommandBuffer * commands, const uint16_t (*ramp)[256])
+ {
+@@ -4230,6 +4249,26 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+ 	return submitted && ok;
+ }
+ 
++// (1.31.4) The warm-up's discarded frame: Present's batch handling without
++// the display.  The recorded work is submitted for real -- uploads land,
++// pipelines the driver deferred compile on first use -- and the post flags
++// reset to the state Present leaves, so the next frame's bring-down
++// decision reads the same bookkeeping it would after a shown frame.  No
++// census frame is counted and no water snapshot refreshes: those belong
++// to frames the player sees.
++bool SdlGpuFrame::Discard_Frame()
++{
++	PostResolved = false;
++	PostSceneUsed = false;
++	PostTargetWarned = false;
++	PostOccluded = false;
++	PostHazed = false;
++	PostFaded = false;
++	PostOccludeWarned = false;
++	PostWorldAoWarned = false;
++	return Flush();
++}
++
+ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsigned int height,
+ 	const uint16_t (*ramp)[256])
+ {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 166060b..96ea4cc 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -268,6 +268,15 @@ public:
+ 
+ 	/// Flush, then the back buffer to the window through the gamma ramp (null: none, a straight blit).
+ 	bool Present(const uint16_t (*ramp)[256]);
++	/// (1.31.4) Submit the recorded frame and reset the post bookkeeping as
++	/// Present does, but show nothing: the load-time warm-up's discarded
++	/// renders.  No swapchain acquire, no census frame, no bring-down --
++	/// nothing is displayed, so the scene need not reach the back buffer.
++	bool Discard_Frame();
++	/// (1.31.4) Build the gamma present pipelines (plain, and both rotated
++	/// variants' shaders with the orientation this swapchain will use
++	/// cached last) ahead of the first Present.
++	void Warmup_Present_Pipelines();
+ 	/// The claimed window's presentation policy. No window is a no-op, including
+ 	/// -offscreen's independent pacer. Unsupported immediate mode falls back to VSYNC.
+ 	bool Configure_Presentation(bool vsync);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 917ebae..86b39b2 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -39,6 +39,8 @@ static void drawFramerateBar(void);
+ #include "Platform/RenderEffects.h"
+ #include "Platform/RenderParticles.h"
+ #include "Platform/RenderPost.h"
++#include "Platform/RenderWarmup.h"	// (1.31.4) load-time pipeline/texture warm-up
++#include "GameLogic/TerrainLogic.h"
+ #include <stdlib.h>
+ #include <stdio.h>	// (v1.25.1) boot breadcrumbs on stderr, hunting the v1.25 startup SIGSEGV
+ #include <algorithm>
+@@ -2646,6 +2648,92 @@ CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
+ 	return mode;
+ }
+ 
++/* (1.31.4) Load-time warm-up: render the loaded scene through the ordinary
++   draw path and discard the frames, so the programs, pipelines and texture
++   uploads a first gameplay frame would pay for happen inside the load,
++   while the load screen is still the last thing presented.  The warm
++   camera is a separate CameraClass framed on the whole map -- the view's
++   own camera, terrain centre and shroud are untouched, and the scene's
++   visibility check re-runs for the real camera on the real frame (it
++   re-runs every render).  Quadrant placements follow the centre one
++   while the budget lasts, for the closer LODs' buffers.  Then every
++   managed texture is swept into the GPU mirror and the present pipelines
++   are built.  The whole pass is capped: past the budget, whatever is
++   left compiles on first use, as it did before. */
++static void runLoadWarmup( W3DView *primaryView )
++{
++	const UnsignedInt warmStart = Clock_Milliseconds();
++	const UnsignedInt WARMUP_BUDGET_MS = 20000;
++	unsigned programsBefore, pipelinesBefore, texturesBefore;
++	RenderWarmup::Counts( programsBefore, pipelinesBefore, texturesBefore );
++
++	unsigned renders = 0;
++	if ( W3DDisplay::m_3DScene && primaryView && primaryView->get3DCamera() && TheTerrainLogic )
++	{
++		Region3D extent;
++		TheTerrainLogic->getExtent( &extent );
++		const Real mapW = extent.width();
++		const Real mapH = extent.height();
++		if ( mapW > 0 && mapH > 0 )
++		{
++			CameraClass *viewCam = primaryView->get3DCamera();
++			Vector2 vpMin, vpMax;
++			viewCam->Get_Viewport( vpMin, vpMax );
++			const float aspect = viewCam->Get_Aspect_Ratio() > 0.1f ? viewCam->Get_Aspect_Ratio() : 1.0f;
++			const float vfov = DEG_TO_RADF( 55.0f );
++			const float hfov = 2.0f * atanf( tanf( vfov * 0.5f ) * aspect );
++			const float halfFov = ( hfov < vfov ? hfov : vfov ) * 0.5f;
++			const Real cx = ( extent.lo.x + extent.hi.x ) * 0.5f;
++			const Real cy = ( extent.lo.y + extent.hi.y ) * 0.5f;
++			const Real cz = extent.lo.z;
++			const Real radius = 0.5f * sqrtf( mapW * mapW + mapH * mapH );
++			const Real dist = radius / tanf( halfFov ) * 1.15f;
++			const float tilt = DEG_TO_RADF( 35.0f );	// from vertical, camera south of its target
++			struct Placement { Real x, y, d; };
++			const Placement placements[5] = {
++				{ cx, cy, dist },
++				{ cx - mapW * 0.25f, cy - mapH * 0.25f, dist * 0.55f },
++				{ cx + mapW * 0.25f, cy - mapH * 0.25f, dist * 0.55f },
++				{ cx - mapW * 0.25f, cy + mapH * 0.25f, dist * 0.55f },
++				{ cx + mapW * 0.25f, cy + mapH * 0.25f, dist * 0.55f },
++			};
++			for ( int i = 0; i < 5; ++i )
++			{
++				if ( i > 0 && Clock_Milliseconds() - warmStart >= WARMUP_BUDGET_MS )
++					break;
++				CameraClass warmCam;
++				warmCam.Set_Viewport( vpMin, vpMax );
++				warmCam.Set_View_Plane( hfov, vfov );
++				warmCam.Set_Clip_Planes( 1.0f, placements[i].d + radius * 2.0f + 1000.0f );
++				Matrix3D tm;
++				tm.Look_At( Vector3( placements[i].x, placements[i].y - placements[i].d * sinf( tilt ), cz + placements[i].d * cosf( tilt ) ),
++					Vector3( placements[i].x, placements[i].y, cz ), 0.0f );
++				warmCam.Set_Transform( tm );
++				if ( WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) != WW3D_ERROR_OK )
++					break;
++				W3DDisplay::m_3DScene->setCustomPassMode( SCENE_PASS_DEFAULT );
++				W3DDisplay::m_3DScene->doRender( &warmCam );
++				RenderPost::FinishScene();
++				WW3D::End_Render( false );
++				RenderWarmup::DiscardFrame();
++				++renders;
++			}
++		}
++	}
++
++	double sweepMs = 0.0;
++	const double remainingMs = (double)WARMUP_BUDGET_MS - (double)( Clock_Milliseconds() - warmStart );
++	const unsigned swept = remainingMs > 0.0 ? RenderWarmup::SweepTextures( remainingMs, sweepMs ) : 0;
++	RenderWarmup::PresentPipelines();
++
++	unsigned programsAfter, pipelinesAfter, texturesAfter;
++	RenderWarmup::Counts( programsAfter, pipelinesAfter, texturesAfter );
++	fprintf( stderr, "[warmup] pipelines=%u programs=%u textures=%u in %u ms (renders=%u swept=%u)\n",
++		pipelinesAfter - pipelinesBefore, programsAfter - programsBefore,
++		texturesAfter - texturesBefore, Clock_Milliseconds() - warmStart, renders, swept );
++	fflush( stderr );
++}
++
+ void W3DDisplay::draw( void )
+ {
+ 	USE_PERF_TIMER(W3DDisplay_draw)
+@@ -3099,6 +3187,28 @@ AGAIN:
+ 		Int numRenderTargetPolygons=Debug_Statistics::Get_DX8_Polygons();
+ 		Int numRenderTargetVertices=Debug_Statistics::Get_DX8_Vertices();
+ 
++		// (1.31.4) Load-time warm-up: the first frame that renders a loaded
++		// map pays for every first-use program, pipeline and texture upload
++		// in the match.  Spend that here instead -- after this frame's view
++		// updates, before its render block -- while the load screen is
++		// still the last presented picture.  Armed whenever a load is
++		// observed, consumed by the first in-game render pass after it.
++		{
++			static Bool warmupPending = FALSE;
++			const Bool loadingNow = TheGlobalData->m_loadScreenRender
++				|| ( TheGameLogic && ( TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave() ) );
++			if ( loadingNow )
++				warmupPending = TRUE;
++			else if ( warmupPending && !drawAgain && TheGameLogic && TheGameLogic->isInGame() && rendersThisPass()
++				&& TheGlobalData->m_breakTheMovie == FALSE && !TheGlobalData->m_disableRender
++				&& DX8Wrapper::_Get_D3D_Device() && DX8Wrapper::_Get_D3D_Device()->TestCooperativeLevel() == D3D_OK )
++			{
++				warmupPending = FALSE;
++				if ( RenderWarmup::Enabled() )
++					runLoadWarmup( primaryW3DView );
++			}
++		}
++
+ 		// start render block
+ 		if ( rendersThisPass() )
+ 		{
+diff --git a/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+new file mode 100644
+index 0000000..cf59a71
+--- /dev/null
++++ b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+@@ -0,0 +1,57 @@
++// (1.31.4) Load-time pipeline/texture warm-up (PSO precaching).
++//
++// A program is compiled, a pipeline built and a texture uploaded the first
++// time a draw needs them, which on the SDL backend is a 94-255 ms hitch
++// inside gameplay (measured in 1.31.1).  The disk caches (SdlProgramCache,
++// the ASTC cache) shorten repeat matches but cannot remove a first match's
++// driver-side pipeline builds or a first upload.  The warm-up spends that
++// cost while the load screen is still the last thing presented: the display
++// renders the loaded scene a few times through the ordinary draw path and
++// discards the frames, then sweeps every managed texture into the GPU
++// mirror, so the first presented gameplay frame finds its programs,
++// pipelines and textures already made.
++//
++// The display owns the orchestration (W3DDisplay::draw, first frame after a
++// map load); this seam is the device half.  Off with ZH_WARMUP=0 or a
++// gx-nowarmup.flag beside the run log (the prof.flag pattern).
++#pragma once
++
++struct IDirect3DDevice9;
++
++namespace RenderWarmup {
++
++// Whether warm-up runs at all (checked once): ZH_WARMUP=0, or
++// gx-nowarmup.flag in ZH_USER_DATA_DIR or its parent, turns it off.
++bool Enabled();
++
++// Finish the frame just recorded without presenting it: the batch is
++// submitted (uploads and draws execute, so pipelines and copies are real)
++// and the post bookkeeping is reset exactly as a present resets it, but no
++// swapchain image is acquired and the quality governor is not fed -- a
++// warm frame is not a frame the player saw, and its cost must not move
++// the governor.  The draw census is drained for the same reason.
++void DiscardFrame();
++
++// Foreground-load every managed texture that is not loaded yet, then push
++// each 2D, non-render-target, non-dynamic texture through the GPU mirror
++// (ASTC transcode / disk-cache load happens here, inside the load).
++// Stops when budget_ms is spent; returns how many textures were warmed
++// and writes the milliseconds spent to spent_ms.
++unsigned SweepTextures(double budget_ms, double &spent_ms);
++
++// Build the present pass's pipelines (gamma, and the rotated variants the
++// swapchain's orientation may ask for) ahead of the first present.
++void PresentPipelines();
++
++// The caches' built counts, for the warm-up log line's before/after.
++void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures);
++
++#if !defined(_WIN32)
++bool Enabled(IDirect3DDevice9 *);
++void DiscardFrame(IDirect3DDevice9 *);
++unsigned SweepTextures(IDirect3DDevice9 *, double budget_ms, double &spent_ms);
++void PresentPipelines(IDirect3DDevice9 *);
++void Counts(IDirect3DDevice9 *, unsigned &programs, unsigned &pipelines, unsigned &textures);
++#endif
++
++} // namespace RenderWarmup
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
+index 61cc0a9..9f3f6ac 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
+@@ -197,3 +197,28 @@ void DX8TextureManagerClass::Recreate_Textures()
+ 	}
+ }
+ 
++
++/***********************************************************************************************
++ * DX8TextureManagerClass::For_Each_Managed_Texture -- Visit every managed texture             *
++ *                                                                                             *
++ * INPUT:                                                                                      *
++ *                                                                                             *
++ * OUTPUT:                                                                                     *
++ *                                                                                             *
++ * WARNINGS:                                                                                   *
++ *                                                                                             *
++ * HISTORY:                                                                                    *
++ *   2026 : Created for the load-time warm-up sweep (1.31.4).                                  *
++ *=============================================================================================*/
++void DX8TextureManagerClass::For_Each_Managed_Texture(void (*visit)(TextureBaseClass *tex, void *context), void *context)
++{
++	TextureTrackerListIterator it(&Managed_Textures);
++
++	while (!it.Is_Done())
++	{
++		TextureTrackerClass *track=it.Peek_Obj();
++		visit(track->Get_Texture(), context);
++		it.Next();
++	}
++}
++
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
+index c214227..5a76998 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
+@@ -172,6 +172,10 @@ public:
+ 	static void Remove(TextureBaseClass *tex);
+ 	static void Release_Textures();
+ 	static void Recreate_Textures();
++	// (1.31.4) Visit every managed texture (the load-time warm-up's sweep).
++	// The visit must not add or remove managed textures; collect first if
++	// the work can create textures.
++	static void For_Each_Managed_Texture(void (*visit)(TextureBaseClass *tex, void *context), void *context);
+ private:
+ 	static TextureTrackerList Managed_Textures;
+ };
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+index 0428eda..43ebf5d 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+@@ -6129,6 +6129,43 @@ void BeforeTransparent() {
+ #endif
+ }
+ }
++
++#include "Platform/RenderWarmup.h"
++namespace RenderWarmup {
++bool Enabled() {
++#if defined(_WIN32)
++	return false; // the warm-up is the SDL backend's; Direct3D 11 keeps its own first-use costs
++#else
++	return Enabled(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++void DiscardFrame() {
++#if !defined(_WIN32)
++	DiscardFrame(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++unsigned SweepTextures(double budget_ms, double &spent_ms) {
++#if defined(_WIN32)
++	(void)budget_ms;
++	spent_ms = 0;
++	return 0;
++#else
++	return SweepTextures(DX8Wrapper::_Get_D3D_Device(), budget_ms, spent_ms);
++#endif
++}
++void PresentPipelines() {
++#if !defined(_WIN32)
++	PresentPipelines(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) {
++#if defined(_WIN32)
++	programs = pipelines = textures = 0;
++#else
++	Counts(DX8Wrapper::_Get_D3D_Device(), programs, pipelines, textures);
++#endif
++}
++}
+ #if !defined(_WIN32)
+ struct SdlMainViewSnapshot;
+ enum class SdlSceneCapturePhase;

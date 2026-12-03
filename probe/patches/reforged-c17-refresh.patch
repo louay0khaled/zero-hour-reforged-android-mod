@@ -1,0 +1,61 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index f53a159..3609475 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -2095,6 +2095,56 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
+ 		}
+ 		fprintf(stderr, "SdlGpuFrame: the window claim succeeded after a wait (the surface was not ready at first ask)\n");
+ 	}
++	// (1.31.4) Ask for the panel's fastest mode before anything reads the
++	// refresh: a 120 Hz phone left in its 60 Hz default mode budgets and
++	// paces every frame at 60 (the 1.31.2/1.31.3 logs read "vsync at
++	// 60 Hz" on a 120 Hz Redmi 14C, and the governor budgeted 16.7 ms
++	// where 8.3 was available).  Pick the highest refresh at the panel's
++	// own size; the Java side sets preferredDisplayModeId to match, so
++	// Android's mode switch has both requests.  GX_REFRESH=0 keeps the
++	// system default.
++	if (frame->Window != NULL) {
++		static const bool ask_fastest = []() {
++			const char * off = getenv("GX_REFRESH");
++			return off == NULL || off[0] != '0';
++		}();
++		if (ask_fastest) {
++			const SDL_DisplayID display = SDL_GetDisplayForWindow(frame->Window);
++			const SDL_DisplayMode * current = SDL_GetCurrentDisplayMode(display);
++			int mode_count = 0;
++			SDL_DisplayMode ** modes = SDL_GetFullscreenDisplayModes(display, &mode_count);
++			const SDL_DisplayMode * best = NULL;
++			if (modes != NULL) {
++				for (int i = 0; i < mode_count; ++i) {
++					const SDL_DisplayMode * mode = modes[i];
++					if (mode == NULL || mode->refresh_rate <= 0.0f) {
++						continue;
++					}
++					if (current != NULL && (mode->w != current->w || mode->h != current->h)) {
++						continue;
++					}
++					if (best == NULL || mode->refresh_rate > best->refresh_rate) {
++						best = mode;
++					}
++				}
++			}
++			if (best != NULL && current != NULL && best->refresh_rate > current->refresh_rate + 0.5f) {
++				if (SDL_SetWindowFullscreenMode(frame->Window, best)) {
++					fprintf(stderr, "SdlGpuFrame: display mode %dx%d at %.0f Hz requested (was %.0f Hz)\n",
++						best->w, best->h, (double)best->refresh_rate, (double)current->refresh_rate);
++				} else {
++					fprintf(stderr, "SdlGpuFrame: display mode %.0f Hz refused: %s\n",
++						(double)best->refresh_rate, SDL_GetError());
++				}
++			} else if (current != NULL) {
++				fprintf(stderr, "SdlGpuFrame: display already at its fastest mode %.0f Hz\n",
++					(double)current->refresh_rate);
++			}
++			if (modes != NULL) {
++				SDL_free(modes);
++			}
++		}
++	}
+ 	// (v1.26 P1) Three frames in flight instead of SDL's default two: the swapchain
+ 	// acquire fence-waits on the submit from allowedFramesInFlight presents ago, so a
+ 	// third image absorbs one slow frame instead of stalling a later Present in full.

@@ -1,0 +1,2648 @@
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h b/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
+index 46919cb..24ad8ec 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/GameEngine.h
+@@ -104,6 +104,10 @@ Real GameEngine_missionTimeRate( void );
+ 	tick).  GameEngine_tickFraction is the arithmetic, on the fine clock's ticks: 1 for a tick length of
+ 	0, clamped to 0..1 otherwise. */
+ Real GameEngine_logicTickFraction( void );
++/// The wall milliseconds one logic tick spans at the pacer's current rate (the
++/// denominator GameEngine_logicTickFraction divides by); 0 before the pacer ran.
++/// Frame generation (1.31.4) turns one refresh interval into a fraction of a tick with it.
++Real GameEngine_logicTickMilliseconds( void );
+ Real GameEngine_tickFraction( Int64 now, Int64 due, Real msPerTick, Int64 ticksPerSecond );
+ 
+ /** LOGIC-THREAD.md phase 4: a picture presented while the pass's tick still runs beside the render,
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+index 812ee78..c21e07b 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+@@ -2072,6 +2072,11 @@ Real GameEngine_logicTickFraction( void )
+ 	return GameEngine_tickFraction( Clock_Ticks(), s_lastTickDueTicks, s_msPerLogicTick, Clock_Ticks_Per_Second() );
+ }
+ 
++Real GameEngine_logicTickMilliseconds( void )
++{
++	return s_msPerLogicTick;
++}
++
+ #ifndef _WIN32
+ // The [bench] logic baseline (smoothness round A, item 1): ticks executed, what they cost, and the
+ // simulation time the catch-up pacer dropped at its clamps below.  The dropped time is the one
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp
+index 286791f..0d80353 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GameClient.cpp
+@@ -148,7 +148,10 @@ UnsignedInt TheParticlesPastGroupLimit = 0;	///< on-screen particles doParticles
+ // second time, the post chain runs before the health bars, and the bars themselves walk every
+ // drawable in view.  A slow second that only says "scene" cannot tell those apart.
+ //
+-Real TheShadowMapMS = 0.0f;					///< W3DVolumetricShadowManager::renderShadowMap()
++Real TheShadowMapMS = 0.0f;
++double TheShadowMapMSTotal = 0.0;		///< the same, accumulated: the frame-generation census drains it
++Real TheBoneReposeMS = 0.0f;			///< RTS3DScene::Customized_Render's On_Frame_Update walk (bones re-posed)
++double TheBoneReposeMSTotal = 0.0;		///< the same, accumulated for the census					///< W3DVolumetricShadowManager::renderShadowMap()
+ Int TheShadowMapCasters = 0;					///< casters that pass submitted
+ UnsignedInt TheShadowMapDraws = 0;		///< draw calls that pass made
+ Real ThePostChainMS = 0.0f;						///< Direct3D11_Finish_Scene(), inside the scene timer
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/Module/W3DModelDraw.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/Module/W3DModelDraw.h
+index 738167c..3d6a05f 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/Module/W3DModelDraw.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/Module/W3DModelDraw.h
+@@ -482,6 +482,13 @@ protected:
+ 	void setModelState(const ModelConditionInfo* newState);
+ 	const ModelConditionInfo* findBestInfo(const ModelConditionFlags& c) const;
+ 	void handleClientTurretPositioning();
++	/// The turret aim split in two (1.31.4): readTurretLogic takes the AI's rot/pitch and the
++	/// art's offsets (the values a blend mixes); applyTurretBones puts an aim on the bones,
++	/// taking a stabilized gun's tilt off against the hull the render object holds at that
++	/// moment -- the logic hull in handleClientTurretPositioning, the blended hull in the
++	/// smooth-motion apply.  False from readTurretLogic: this slot has no turret bones.
++	Bool readTurretLogic(Int tslot, Real &angle, Real &pitch);
++	void applyTurretBones(Int tslot, Real angle, Real pitch);
+ 	void handleClientRecoil();
+ 	void recalcBonesForClientParticleSystems();
+ 	void stopClientParticleSystems();
+@@ -574,6 +581,18 @@ private:
+ 	Bool													m_pauseAnimation;
+ 	Int														m_animationMode;
+ 	SmoothMotionTrack							m_smoothMotion;										///< R1: the render object's last two logic transforms
++	// R1 turret blending (1.31.4): each turret's aim at the last two ticks, taken at the
++	// smooth-motion capture, so the apply can pose the bones between them instead of stepping
++	// at the logic rate.  The bone indices ride along: a model state change that renumbers
++	// them snaps the aim to current rather than blending onto another bone.
++	Real m_smoothTurretPrevAngle[MAX_TURRETS] = {};
++	Real m_smoothTurretPrevPitch[MAX_TURRETS] = {};
++	Real m_smoothTurretCurAngle[MAX_TURRETS] = {};
++	Real m_smoothTurretCurPitch[MAX_TURRETS] = {};
++	Int m_smoothTurretPrevAngleBone[MAX_TURRETS] = {};
++	Int m_smoothTurretPrevPitchBone[MAX_TURRETS] = {};
++	Bool m_smoothTurretPrevValid[MAX_TURRETS] = {};
++	Bool m_smoothTurretHaveCur[MAX_TURRETS] = {};	///< a capture exists to become the blend's start
+ 	struct ProjectileShown
+ 	{
+ 		const ModelConditionInfo*		state;							///< NULL: nothing applied since the last hide/show from elsewhere
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DSmoothMotion.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DSmoothMotion.h
+index 1348a48..6e2890a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DSmoothMotion.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DSmoothMotion.h
+@@ -52,6 +52,24 @@
+ extern bool TheSmoothMotionActive;
+ extern float TheSmoothMotionAlpha;
+ 
++/// Frame generation (1.31.4, W3DDisplay.cpp): when the governor asks for it, the full picture is
++/// followed by a generated one showing the same tick pair one refresh later (alpha + delta, still
++/// under 1, so nothing is extrapolated).  The plan is made beside the blend, before the models are
++/// posed: GenPlanned says this pass will generate, ShadowAlpha is where the full picture's sun map
++/// is captured (halfway, so neither picture's shadows lag a whole interval), GenDelta is the
++/// refresh interval as a fraction of a tick (what a model's gen pose is computed from), and
++/// GenShadowReuse is raised only while the generated picture renders, so its sun pass reuses the
++/// full picture's map instead of capturing its own.
++extern bool TheSmoothMotionGenPlanned;
++extern float TheSmoothMotionShadowAlpha;
++extern float TheSmoothMotionGenDelta;
++extern bool TheSmoothMotionGenShadowReuse;
++
++/// Pose every blended model at `alpha` (W3DDisplay.cpp): the same mixing smoothMotionApply does,
++/// at a named fraction instead of the pass's own -- the shadow midpoint and the generated picture
++/// pose through it.  A no-op when the blend is off or refused, like the apply it shares.
++void SmoothMotion_Apply_At(float alpha);
++
+ /// Why a model is shown at its logic transform instead of a blend, one count each per logic tick.
+ enum SmoothMotionSnap
+ {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DView.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DView.h
+index 3f68c06..8562b99 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DView.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DView.h
+@@ -153,6 +153,13 @@ public:
+ 	/** LOGIC-THREAD.md phase 4: the camera of a picture drawn again while a tick runs on, built from what the
+ 		* scroll moved; the lock, the scripted moves, the shake and the height settle wait for the next update. */
+ 	void updateCameraBesideTick( void );
++	/// Frame generation (1.31.4): apply this view's camera to the device without rendering
++	/// the scene, so the replay variant can read the generated picture's view/projection;
++	/// and replay the post draw recordPostDraw just took, at no shift (it was recorded
++	/// under this same camera), with the 2D scene -- the parts of draw() that follow the
++	/// world, for a world the device replayed instead of the scene rendering.
++	void applyCameraForFrameGen( void );
++	void replayPostDrawForFrameGen( void );
+ 	/// how far the ground under the camera moved on the screen since recordPostDraw; 0 unless a
+ 	/// picture drawn again beside the tick scrolled, for the world-anchored overlays recorded there
+ 	ICoord2D overlayShift( void );
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index 6710026..fa8b224 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -684,6 +684,10 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 	// (1.31.3) The present is always timed (two timestamps): the governor
+ 	// and the [bench] window feed from it in normal play, not only under
+ 	// ZH_GPU_TIMING.  The detailed Timing_Present still runs only when asked.
++	// Frame generation (1.31.4): the replay variant's shadow terms are rebuilt
++	// from the sun's view-projection; hand it over while the receiver is live.
++	if (Gpu->FrameGen_Capture_Armed())
++		Note_FrameGen_Sun();
+ 	const Uint64 present_start = SDL_GetTicksNS();
+ 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
+ 	last_present_end = SDL_GetTicksNS();
+@@ -692,11 +696,13 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 	// and instancing fold recorded draws at replay, and the mean is read
+ 	// against exactly that collapse.
+ 	const unsigned int issued_draws = (unsigned int)(Gpu->Issued_Draws_Total() - TimingIssuedAtPresent);
++	Gpu->Note_Record_Cpu(TimingDrawMs);
++	const bool gen_picture = Gpu->Present_Is_Gen();
+ 	if (timing) {
+-		Timing_Present(present_ms, issued_draws);
++		Timing_Present(present_ms, issued_draws, gen_picture);
+ 		Timing_Frame_Start();
+ 	} else {
+-		Timing_Present_Always(present_ms, issued_draws);
++		Timing_Present_Always(present_ms, issued_draws, gen_picture);
+ 	}
+ 	TimingIssuedAtPresent = Gpu->Issued_Draws_Total();
+ 	if (!presented) {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 08c10ea..aefb16e 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -184,6 +184,12 @@ public:
+ 	bool End_Sun_Shadow(bool *submission_ok = NULL);
+ 	bool Set_Sun_Shadow_Parameters(float bias, float strength, float widest, float narrowest,
+ 		float texelsPerGap, float unitsPerDepth, float skyFill);
++	// Frame generation (1.31.4): re-aim the stored sun map at the current view
++	// without re-rendering it -- the map is world-space, so a generated picture
++	// (and the half-rate skip) only needs its receiver terms recomputed.  False
++	// when there is no usable map, and the caller captures as before.
++	bool Refresh_Sun_Receiver_For_View();
++	void Note_FrameGen_Sun();	///< hand the sun's view-projection to the frame-generation replay
+ 	bool Sun_Receives_View();
+ 	bool Sun_Owns_Scene_Shadows();
+ 	bool Enter_Sun_Scene(bool eligible);
+@@ -535,8 +541,8 @@ protected:
+ 	/// PERF1's timing aid (PosixDevice9Timing.cpp): ZH_GPU_TIMING="delay,count", ZH_GPU_TIMING_SYNC=1.
+ 	static bool Timing_Is_Asked();
+ 	void Timing_Frame_Start();
+-	void Timing_Present(double present_ms, unsigned int draws);
+-	void Timing_Present_Always(double present_ms, unsigned int draws);
++	void Timing_Present(double present_ms, unsigned int draws, bool gen);
++	void Timing_Present_Always(double present_ms, unsigned int draws, bool gen);
+ 	static void Timing_Report();
+ 	double TimingDrawMs = 0.0;				///< CPU time in Gpu_Draw since the last Present, when timing
+ 	uint64_t TimingIssuedAtPresent = 0;	///< Gpu->Issued_Draws_Total() at the last present (the [bench] draw mean's base)
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+index 486dade..fd28531 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+@@ -903,14 +903,16 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
+ 
+ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ {
+-	// PERF1: the CPU time spent here, added to the frame's when ZH_GPU_TIMING asks.
++	// PERF1: the CPU time spent here, added to the frame's.  Always measured since
++	// 1.31.4: the governor's frame-generation share and the [bench] draw column read
++	// it in normal play, and two clock reads a draw cost less than the draw.
+ 	struct DrawTimer
+ 	{
+ 		double *Into;
+ 		Uint64 Start;
+ 		explicit DrawTimer(double *into) : Into(into), Start(into != NULL ? SDL_GetTicksNS() : 0) {}
+ 		~DrawTimer() { if (Into != NULL) *Into += (double)(SDL_GetTicksNS() - Start) / 1.0e6; }
+-	} timer(Timing_Is_Asked() ? &TimingDrawMs : NULL);
++	} timer(&TimingDrawMs);
+ 	// PERF1's hitch hunt: with ZH_GPU_CREATION_LOG, a draw over 20 ms says how long each of its phases took.
+ 	struct PhaseClock
+ 	{
+@@ -1965,6 +1967,40 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		}
+ 	}
+ 	Gpu->Record_Draw(draw);
++	// Frame generation (1.31.4): the facts the replay variant steps this draw from --
++	// its world and view-projection now, its model's generation step, and which of
++	// its constant blocks carry camera terms.  Taken only while a generated twin is
++	// planned; an ordinary frame pays the one armed test.
++	if (Gpu->FrameGen_Capture_Armed()) {
++		SdlGpuFrame::FrameGenDrawMeta meta;
++		memcpy(meta.World, &Transforms[D3DTS_WORLD]._11, sizeof(meta.World));
++		float view_projection[16];
++		multiply(&Transforms[D3DTS_VIEW]._11, &Transforms[D3DTS_PROJECTION]._11, view_projection);
++		memcpy(meta.ViewProjection, view_projection, sizeof(meta.ViewProjection));
++		meta.DeltaValid = Sdl_FrameGen_Current_Delta(meta.Delta);
++		meta.ViewportMinZ = Viewport.MinZ;
++		meta.ViewportMaxZ = Viewport.MaxZ;
++		if ((FVF & D3DFVF_XYZRHW) != 0)
++			meta.VertexKind = 4;
++		else if (vertex_engine == ENGINE_SHADER_NONE && draw.VertexConstantsSize == sizeof(SdlVertexConstants))
++			meta.VertexKind = 1;
++		else if (vertex_engine == ENGINE_SHADER_TREES || vertex_engine == ENGINE_SHADER_GRASS)
++			meta.VertexKind = 2;
++		else if (vertex_engine == ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID
++			|| vertex_engine == ENGINE_SHADER_WATER_CLASSIC_RIVER)
++			meta.VertexKind = 3;
++		else
++			meta.VertexKind = 0;
++		if (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER)
++			meta.PixelKind = draw.PixelConstantsSize == sizeof(SdlWaterVisualPixelConstants) ? 4 : 2;
++		else if (draw.PixelConstantsSize == sizeof(SdlEnginePixelConstants))
++			meta.PixelKind = combiner.ShadowReceiving ? 1 : 5;
++		else if (draw.PixelConstantsSize == sizeof(SdlShorePixelConstants))
++			meta.PixelKind = 3;
++		else
++			meta.PixelKind = 0;
++		Gpu->FrameGen_Set_Last_Meta(meta);
++	}
+ 	if (combiner.ShadowReceiving) {
+ 		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers;
+ 		else ++SunGroundReceivers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
+index 121a69e..749af05 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
+@@ -116,6 +116,45 @@ bool PosixDevice9::Sun_Target(SdlTarget &target) const
+     return true;
+ }
+ 
++void PosixDevice9::Note_FrameGen_Sun()
++{
++    if (SunReady && Sun)
++        Gpu->Set_FrameGen_Sun(Sun->ViewProjection);
++}
++
++bool PosixDevice9::Refresh_Sun_Receiver_For_View()
++{
++    if (!Sun || !Sun->Target.Depth || SunActive || SunSceneExclusions != 0
++        || !SunReceiverFailure.empty())
++        return false;
++    std::string error;
++    if (!Resolve_Target(Sun->Scene, error) || !Sun->Scene.Colour || !Sun->Scene.Depth)
++        return false;
++    // The same receiver terms Set_Sun_Shadow_Parameters computes, from the stored
++    // sun matrices and the current scene view: the map itself does not move.
++    float scene_clip[16], inverse[16];
++    multiply(&Transforms[D3DTS_VIEW]._11, &Transforms[D3DTS_PROJECTION]._11, scene_clip);
++    if (!render_inverse(scene_clip, inverse))
++        return false;
++    memcpy(Sun->WorldFromClip, inverse, sizeof(Sun->WorldFromClip));
++    multiply(inverse, Sun->ViewProjection, Sun->FromClip);
++    const float depth_range = Viewport.MaxZ - Viewport.MinZ;
++    if (depth_range > 1.0e-8f) {
++        for (unsigned column = 0; column < 4; ++column) {
++            const float z = Sun->FromClip[8 + column] / depth_range;
++            Sun->FromClip[12 + column] -= Viewport.MinZ * z;
++            Sun->FromClip[8 + column] = z;
++        }
++    }
++    Sun->SceneGeneration = SunSceneGeneration;
++    Sun->SceneView = Transforms[D3DTS_VIEW];
++    Sun->SceneProjection = Transforms[D3DTS_PROJECTION];
++    Sun->SceneViewport = Viewport;
++    SunReady = true;
++    Sun->Receiving = true;
++    return true;
++}
++
+ bool PosixDevice9::End_Sun_Shadow(bool *submission_ok)
+ {
+     if (submission_ok) *submission_ok = false;
+@@ -131,7 +170,10 @@ bool PosixDevice9::End_Sun_Shadow(bool *submission_ok)
+     }
+     Sun->Draws = DrawsRecorded - Sun->FirstDraw;
+     // Submission failure must reach the stencil fallback before the engine decides who owns shadows.
++    Gpu->Set_Timing_Bucket(SdlGpuFrame::TIMING_SHADOW);
+     const bool submitted = Gpu->Flush();
++    Gpu->Set_Timing_Bucket(SdlGpuFrame::TIMING_SCENE);
++    Gpu->FrameGen_Segment_Start();
+     SunActive = false;
+     SunCasterEffect = DRAW_EFFECT_NONE;
+     Sun->Restore(*this);
+@@ -596,6 +638,9 @@ bool Parameters(IDirect3DDevice9 *d,float b,float s,float w,float n,float t,floa
+     return d && static_cast<PosixDevice9*>(d)->Set_Sun_Shadow_Parameters(b,s,w,n,t,u,f);
+ }
+ bool ReceivesView(IDirect3DDevice9 *d) { return d && static_cast<PosixDevice9*>(d)->Sun_Receives_View(); }
++bool RefreshReceivers(IDirect3DDevice9 *d) {
++    return d && static_cast<PosixDevice9*>(d)->Refresh_Sun_Receiver_For_View();
++}
+ bool OwnsSceneShadows(IDirect3DDevice9 *d) { return d && static_cast<PosixDevice9*>(d)->Sun_Owns_Scene_Shadows(); }
+ bool EnterScene(IDirect3DDevice9 *d,bool eligible) { return d && static_cast<PosixDevice9*>(d)->Enter_Sun_Scene(eligible); }
+ void LeaveScene(IDirect3DDevice9 *d,bool eligible) { if (d) static_cast<PosixDevice9*>(d)->Leave_Sun_Scene(eligible); }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index 0ed61d8..4527717 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -54,6 +54,7 @@
+ // GameEngine.cpp: the logic tick's recent mean cost, so a governor window
+ // can say whether the frame is render-bound or logic-bound.
+ extern float TheBenchLogicTickMeanMS;
++extern double TheShadowMapMSTotal;	///< the shadow pass's CPU, cumulative (GameClient.cpp)
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -135,6 +136,7 @@ struct BenchState
+ 	double FlushMs[CAP];
+ 	double PresentMs[CAP];
+ 	double WaitMs[CAP];
++	unsigned char Kind[CAP];	///< 0 a full picture, 1 a generated one (1.31.4)
+ 	unsigned int Head;
+ 	unsigned int SinceEmit;
+ 	unsigned long long Total;
+@@ -195,6 +197,31 @@ void bench_emit()
+ 		bench_mean(b.FlushMs, b.Head, count), bench_mean(b.PresentMs, b.Head, count),
+ 		bench_mean(b.WaitMs, b.Head, count), b.Total);
+ 	fflush(stderr);
++	// The generated pictures' own split (1.31.4): their work beside the full
++	// pictures', so a log shows what generation bought and what it cost.
++	{
++		std::vector<double> full_work, gen_work, gen_draw;
++		for (unsigned int i = 0; i < count; ++i) {
++			const unsigned int idx = (b.Head + BenchState::CAP - count + i) % BenchState::CAP;
++			if (b.Kind[idx]) {
++				gen_work.push_back(b.Work[idx]);
++				gen_draw.push_back(b.DrawMs[idx]);
++			} else {
++				full_work.push_back(b.Work[idx]);
++			}
++		}
++		if (!gen_work.empty()) {
++			std::sort(full_work.begin(), full_work.end());
++			std::sort(gen_work.begin(), gen_work.end());
++			double gen_draw_sum = 0.0;
++			for (size_t i = 0; i < gen_draw.size(); ++i) gen_draw_sum += gen_draw[i];
++			fprintf(stderr, "[bench] framegen: full %zu work p95 %.2f | gen %zu work p95 %.2f draw %.2f\n",
++				full_work.size(), full_work.empty() ? 0.0 : full_work[std::min(full_work.size() - 1, (size_t)(full_work.size() * 0.95))],
++				gen_work.size(), gen_work[std::min(gen_work.size() - 1, (size_t)(gen_work.size() * 0.95))],
++				gen_draw_sum / gen_draw.size());
++			fflush(stderr);
++		}
++	}
+ 	b.SinceEmit = 0;
+ }
+ 
+@@ -215,10 +242,15 @@ struct GovernorState
+ 	}
+ };
+ 
++// Frame generation's governor switch (1.31.4): Sdl_FrameGen_Enabled reads it
++// under governor control; the env and the flag file outrank it.
++bool framegen_governor_on = false;
++
+ void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
+ {
+ 	if (gpu == NULL)
+ 		return;
++	framegen_governor_on = step >= SdlQualityGovernor::STEP_FRAMEGEN;
+ 	switch (step) {
+ 	case SdlQualityGovernor::STEP_FULL:
+ 		gpu->Set_Post_Tier_Override(-1);
+@@ -235,6 +267,13 @@ void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
+ 		Sdl_Set_Governor_Render_Scale(-1.0f);
+ 		Sdl_Set_Governor_Particle_Cap(1500);
+ 		break;
++	case SdlQualityGovernor::STEP_FRAMEGEN:
++		// Generation before resolution: the scene still renders whole, the
++		// pictures between full ones are stepped copies.
++		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
++		Sdl_Set_Governor_Render_Scale(-1.0f);
++		Sdl_Set_Governor_Particle_Cap(1500);
++		break;
+ 	case SdlQualityGovernor::STEP_RENDER_75:
+ 		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
+ 		Sdl_Set_Governor_Render_Scale(0.75f);
+@@ -246,8 +285,8 @@ void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
+ 		Sdl_Set_Governor_Particle_Cap(400);
+ 		break;
+ 	}
+-	fprintf(stderr, "[governor] step %d (work p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
+-		step, work_p95, budget, (double)TheBenchLogicTickMeanMS);
++	fprintf(stderr, "[governor] step %d (work p95 %.2f ms, budget %.2f ms, logic tick %.2f ms, framegen %s)\n",
++		step, work_p95, budget, (double)TheBenchLogicTickMeanMS, framegen_governor_on ? "on" : "off");
+ 	fflush(stderr);
+ }
+ 
+@@ -266,15 +305,112 @@ void governor_tick(SdlGpuFrame *gpu)
+ 	double wMean, w50, w95, w99;
+ 	bench_stats(b.Work, b.Head, count, wMean, w50, w95, w99);
+ 	const double budget = 1000.0 / (double)gpu->Refresh_Hz();
+-	const int step = SdlQualityGovernor::Evaluate(governor.decision, w95, budget);
++
++	// Frame generation (1.31.4): when generated pictures are in the window the
++	// unit of work is the pair -- a full picture and its generated twin must
++	// fit two refresh intervals together, and the twin alone must fit one.
++	std::vector<double> pairs, gen_works;
++	double pending_full = -1.0;
++	for (unsigned int i = 0; i < count; ++i) {
++		const unsigned int idx = (b.Head + BenchState::CAP - count + i) % BenchState::CAP;
++		if (b.Kind[idx]) {
++			gen_works.push_back(b.Work[idx]);
++			if (pending_full >= 0.0) {
++				pairs.push_back(pending_full + b.Work[idx]);
++				pending_full = -1.0;
++			}
++		} else {
++			pending_full = b.Work[idx];
++		}
++	}
++	double eval_work = w95;
++	double gen_p95 = 0.0;
++	if (pairs.size() >= 30) {
++		std::sort(pairs.begin(), pairs.end());
++		std::sort(gen_works.begin(), gen_works.end());
++		eval_work = pairs[std::min(pairs.size() - 1, (size_t)(pairs.size() * 0.95))] * 0.5;
++		gen_p95 = gen_works[std::min(gen_works.size() - 1, (size_t)(gen_works.size() * 0.95))];
++	}
++	int step = SdlQualityGovernor::Evaluate(governor.decision, eval_work, budget);
++	if (gen_p95 > budget * 1.15 && step >= SdlQualityGovernor::STEP_FRAMEGEN
++		&& step < SdlQualityGovernor::STEP_RENDER_75) {
++		// The twin itself overruns its interval: resolution is the lever left.
++		governor.decision.step = SdlQualityGovernor::STEP_RENDER_75;
++		governor.decision.windows_since_change = 0;
++		step = SdlQualityGovernor::STEP_RENDER_75;
++	}
++
++	// Generation only pays where what it skips is a real share of the work:
++	// scene recording, the shadow pass and the post chain against the whole.
++	// Below the share, resolution is the honest step and generation is skipped.
++	static double last_shadow_total = 0.0;
++	const double shadow_delta = TheShadowMapMSTotal - last_shadow_total;
++	last_shadow_total = TheShadowMapMSTotal;
++	const double skippable = bench_mean(b.DrawMs, b.Head, count)
++		+ shadow_delta / (double)count + gpu->Take_Post_Cpu_Ms() / (double)count;
++	const double share = wMean > 0.0 ? skippable / wMean : 0.0;
++	if (step == SdlQualityGovernor::STEP_FRAMEGEN
++		&& governor.applied_step < SdlQualityGovernor::STEP_FRAMEGEN && share < 0.35) {
++		governor.decision.step = SdlQualityGovernor::STEP_RENDER_75;
++		governor.decision.windows_since_change = 0;
++		step = SdlQualityGovernor::STEP_RENDER_75;
++		fprintf(stderr, "[governor] framegen skipped: record+shadow+post share %.2f of work\n", share);
++		fflush(stderr);
++	} else if (step == SdlQualityGovernor::STEP_FRAMEGEN && share < 0.25
++		&& governor.applied_step == SdlQualityGovernor::STEP_FRAMEGEN) {
++		governor.decision.step = SdlQualityGovernor::STEP_POST_OFF;
++		governor.decision.windows_since_change = 0;
++		step = SdlQualityGovernor::STEP_POST_OFF;
++		fprintf(stderr, "[governor] framegen stood down: record+shadow+post share %.2f of work\n", share);
++		fflush(stderr);
++	}
+ 	if (step != governor.applied_step) {
+ 		governor.applied_step = step;
+-		governor_apply(gpu, step, w95, budget);
++		governor_apply(gpu, step, eval_work, budget);
+ 	}
+ }
+ 
+ }  // namespace
+ 
++// Frame generation's switch (1.31.4): ZH_FRAMEGEN=0 or gx-noframegen.flag in
++// the user folder stands it down for good; ZH_FRAMEGEN=1 forces it on for an
++// A/B; otherwise the governor's STEP_FRAMEGEN decides.  The flag is read once,
++// as prof.flag is.
++bool Sdl_FrameGen_Enabled()
++{
++	static int mode = -1;	// 0 off, 1 forced on, 2 governor-controlled
++	if (mode < 0) {
++		mode = 2;
++		const char *env = getenv("ZH_FRAMEGEN");
++		if (env != NULL && env[0] == '0') {
++			mode = 0;
++		} else if (env != NULL && env[0] == '1') {
++			mode = 1;
++		} else {
++			const char *dir = getenv("ZH_USER_DATA_DIR");
++			if (dir != NULL && *dir) {
++				const std::string base(dir);
++				const std::string paths[2] = { base + "/gx-noframegen.flag", base + "/../gx-noframegen.flag" };
++				for (const std::string &path : paths) {
++					if (FILE *f = fopen(path.c_str(), "rb")) {
++						fclose(f);
++						mode = 0;
++						break;
++					}
++				}
++			}
++		}
++		fprintf(stderr, "[framegen] %s\n", mode == 0 ? "off (kill-switch)"
++			: mode == 1 ? "forced on (ZH_FRAMEGEN=1)" : "governor-controlled");
++		fflush(stderr);
++	}
++	if (mode == 0)
++		return false;
++	if (mode == 1)
++		return true;
++	return framegen_governor_on;
++}
++
+ bool PosixDevice9::Timing_Is_Asked()
+ {
+ 	return timing_state().Asked;
+@@ -296,7 +432,7 @@ void PosixDevice9::Timing_Frame_Start()
+ // play the governor never evaluated a single frame (device log 2026-12-03:
+ // 19,768 presents, zero [governor] lines).
+ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+-		double draw_ms, double flush_ms, double present_ms, double wait_ms)
++		double draw_ms, double flush_ms, double present_ms, double wait_ms, bool gen)
+ {
+ 	BenchState &b = bench_state();
+ 	b.Frame[b.Head] = frame_ms;
+@@ -306,6 +442,7 @@ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+ 	b.FlushMs[b.Head] = flush_ms;
+ 	b.PresentMs[b.Head] = present_ms;
+ 	b.WaitMs[b.Head] = wait_ms;
++	b.Kind[b.Head] = gen ? 1 : 0;
+ 	b.Head = (b.Head + 1) % BenchState::CAP;
+ 	++b.SinceEmit;
+ 	++b.Total;
+@@ -315,7 +452,7 @@ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+ 	}
+ }
+ 
+-void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
++void PosixDevice9::Timing_Present(double present_ms, unsigned int draws, bool gen)
+ {
+ 	TimingState &state = timing_state();
+ 	const Uint64 now = SDL_GetTicksNS();
+@@ -365,7 +502,7 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 	if (state.LastPresent != 0) {
+ 		const double bench_frame_ms = (double)(now - state.LastPresent) / 1.0e6;
+ 		bench_feed(Gpu, bench_frame_ms, bench_frame_ms - acquire_ms - offscreen_ms,
+-			(double)draws, TimingDrawMs, flush_ms, present_ms, acquire_ms);
++			(double)draws, TimingDrawMs, flush_ms, present_ms, acquire_ms, gen);
+ 	}
+ 	state.LastPresent = now;
+ 	TimingDrawMs = 0.0;
+@@ -374,7 +511,7 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 	}
+ }
+ 
+-void PosixDevice9::Timing_Present_Always(double present_ms, unsigned int draws)
++void PosixDevice9::Timing_Present_Always(double present_ms, unsigned int draws, bool gen)
+ {
+ 	// The cheap always-on twin of Timing_Present: two timestamps and the
+ 	// draw count are all it needs to keep the governor and the [bench]
+@@ -384,9 +521,10 @@ void PosixDevice9::Timing_Present_Always(double present_ms, unsigned int draws)
+ 	if (last_present != 0) {
+ 		const double frame_ms = (double)(now - last_present) / 1.0e6;
+ 		bench_feed(Gpu, frame_ms, frame_ms - present_ms, (double)draws,
+-			0.0, 0.0, present_ms, present_ms);
++			TimingDrawMs, 0.0, present_ms, present_ms, gen);
+ 	}
+ 	last_present = now;
++	TimingDrawMs = 0.0;
+ }
+ 
+ void PosixDevice9::Timing_Report()
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index b852839..215032b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -1839,6 +1839,10 @@ static const char POST_HEAT_HLSL[] =
+ 	"    return float4(Source.Sample(Sampler, input.Texture + applied * edge).rgb, 1.0);\n"
+ 	"}\n";
+ 
++namespace {
++SdlGpuFrame *s_framegen_frame = NULL;	///< the live frame, for the frame-generation bridge below
++}
++
+ SdlGpuFrame::SdlGpuFrame() :
+ 	SerializeSubmits(false),
+ 	FlushMs(0.0),
+@@ -2022,6 +2026,7 @@ SdlGpuFrame::SdlGpuFrame() :
+ 	UploadedRampValid(false),
+ 	RampUploadPending(false)
+ {
++	s_framegen_frame = this;
+ 	BloomTargets[0] = BloomTargets[1] = NULL;
+ 	ChainTargets[0] = ChainTargets[1] = NULL;
+ 	PostWorldAoTargets[0] = PostWorldAoTargets[1] = NULL;
+@@ -2233,6 +2238,8 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
+ 
+ SdlGpuFrame::~SdlGpuFrame()
+ {
++	if (s_framegen_frame == this)
++		s_framegen_frame = NULL;
+ 	Release_Owner_Hooks_For_Teardown();
+ 	if (GpuDevice == NULL) {
+ 		return;
+@@ -3431,6 +3438,14 @@ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
+ 	// The same wait, charged to the stage this submission carried (v1.30
+ 	// step 2): the four buckets partition FenceMs between them.
+ 	FenceBucketMs[TimingBucket] += waited_ms;
++	// The frame-generation census reads the same waits by stage (1.31.4).
++	switch (TimingBucket) {
++	case TIMING_SHADOW: DrawStatsAccum.ShadowGpuMs += waited_ms; break;
++	case TIMING_POST_BLOOM:
++	case TIMING_POST_COMPOSITE: DrawStatsAccum.PostGpuMs += waited_ms; break;
++	case TIMING_SCENE: DrawStatsAccum.SceneGpuMs += waited_ms; break;
++	default: break;
++	}
+ 	SDL_ReleaseGPUFence(GpuDevice, fence);
+ 	return waited;
+ }
+@@ -4134,6 +4149,16 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+ {
+ 	++DrawStatsAccum.Frames; // c8 census: one Present call, one frame
+ 
++	// Frame generation (1.31.4): a full picture that planned a twin leaves its scene
++	// behind for the twin to replay; the twin's own present is counted apart so the
++	// census and the governor can tell the pair apart.
++	PresentWasGen = NextPresentIsGen;
++	NextPresentIsGen = false;
++	if (PresentWasGen)
++		++DrawStatsAccum.GenFrames;
++	else if (FrameGenCaptureArmed)
++		FrameGen_Take_Snapshot();
++
+ 	Refresh_Water_Snapshots();
+ 	FrontCopyFresh = false;
+ 	// A frame that drew the scene and never finished it (a load screen is the known
+@@ -5864,8 +5889,35 @@ void SdlGpuFrame::Configure_Post(const int * chain, unsigned chain_length, const
+ 	}
+ }
+ 
++namespace {
++// The post chain's recording CPU (1.31.4): the census's post share and the
++// governor's frame-generation gate both read it.
++struct PostCpuTimer
++{
++	SdlGpuFrame *Frame;
++	Uint64 Start;
++	explicit PostCpuTimer(SdlGpuFrame *frame) : Frame(frame), Start(SDL_GetTicksNS()) {}
++	~PostCpuTimer()
++	{
++		Frame->Note_Post_Cpu((double)(SDL_GetTicksNS() - Start) / 1.0e6);
++	}
++};
++}  // namespace
++
+ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ {
++	PostCpuTimer post_cpu_timer(this);
++	// Frame generation (1.31.4): a generated picture's post is the bring-down alone --
++	// the composite with no bloom fed to it and no chain passes after it, the grade
++	// kept.  The full picture ran the chain a refresh ago; running it again here would
++	// spend the very work generation exists to save, and its bloom would pulse at the
++	// full picture's rate.
++	SdlPostParameters effective = parameters;
++	if (FrameGenGammaOnly) {
++		effective.BloomIntensity = 0.0f;
++		effective.HeatSplatCount = 0;
++		effective.WarpCount = 0;
++	}
+ 	if (!PostArmed || SceneBuffer == NULL) {
+ 		return false;
+ 	}
+@@ -5895,6 +5947,8 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 	// Run_Chain); when it did not, the AO step runs here, over the depth the
+ 	// occlude moment resolved.
+ 	unsigned mask = PostEffectArmedMask;
++	if (FrameGenGammaOnly)
++		mask = 0;
+ 	if (!PostChainPassesArmed) {
+ 		mask &= ~(SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_COPY)
+ 			| SdlPostPlan::Effect_Bit(SdlPostPlan::EFFECT_FXAA)
+@@ -5917,15 +5971,15 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 	// ride the batch's upload arena into the frame's splat buffer, as every
+ 	// upload here does; the batch's copy pass lands them before any of
+ 	// this replays.
+-	if (PostHeatArmed && parameters.HeatSplatCount > 0 && parameters.HeatSplats != NULL
++	if (PostHeatArmed && effective.HeatSplatCount > 0 && effective.HeatSplats != NULL
+ 		&& PostHeatTarget != NULL && PostHeatCopy != NULL && PostHeatDepth != NULL
+ 		&& PostHeatSplatBuffer != NULL && Create_Scene_Depth_Pipeline()) {
+-		const unsigned count = parameters.HeatSplatCount > 2048 ? 2048 : parameters.HeatSplatCount;
++		const unsigned count = effective.HeatSplatCount > 2048 ? 2048 : effective.HeatSplatCount;
+ 		const uint32_t bytes = count * 16 * sizeof(float);
+ 		uint32_t offset = 0;
+ 		uint8_t * space = Upload_Space(bytes, offset);
+ 		if (space != NULL) {
+-			memcpy(space, parameters.HeatSplats, bytes);
++			memcpy(space, effective.HeatSplats, bytes);
+ 			Queue_Buffer_Upload(PostHeatSplatBuffer, offset, bytes);
+ 			Command snapshot;
+ 			memset(&snapshot, 0, sizeof(snapshot));
+@@ -5946,7 +6000,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 			splats.PostDestWidth = BackWidth / 2 > 0 ? BackWidth / 2 : 1;
+ 			splats.PostDestHeight = BackHeight / 2 > 0 ? BackHeight / 2 : 1;
+ 			Fill_Pass_Constants(splats.PostConstants, BackWidth, BackHeight,
+-				0.0f, 0.0f, parameters, false);
++				0.0f, 0.0f, effective, false);
+ 			Commands.push_back(splats);
+ 			Command copy;
+ 			memset(&copy, 0, sizeof(copy));
+@@ -5969,7 +6023,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 			heat.PostDestHeight = BackHeight;
+ 			heat.PostFloatDest = PostFloatScene;
+ 			Fill_Pass_Constants(heat.PostConstants, BackWidth, BackHeight,
+-				0.0f, 0.0f, parameters, false);
++				0.0f, 0.0f, effective, false);
+ 			Commands.push_back(heat);
+ 			PostHeated = true;
+ 		}
+@@ -6024,7 +6078,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 				factor.PostDestWidth = PostAoFactorWidth;
+ 				factor.PostDestHeight = PostAoFactorHeight;
+ 				Fill_Pass_Constants(factor.PostConstants, BackWidth, BackHeight,
+-					0.0f, 0.0f, parameters, false);
++					0.0f, 0.0f, effective, false);
+ 				Fill_Occlusion_Tuning(factor.PostConstants);
+ 				Commands.push_back(factor);
+ 			}
+@@ -6037,7 +6091,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 			pass_command.PostDestWidth = BackWidth;
+ 			pass_command.PostDestHeight = BackHeight;
+ 			Fill_Pass_Constants(pass_command.PostConstants, BackWidth, BackHeight,
+-				0.0f, 0.0f, parameters, false);
++				0.0f, 0.0f, effective, false);
+ 			if (step.Effect == SdlPostPlan::EFFECT_AO) {
+ 				pass_command.PostExtraTexture = PostAoLight ? PostAoFactor : PostDepthTexture;
+ 				Fill_Occlusion_Tuning(pass_command.PostConstants);
+@@ -6059,7 +6113,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 		const unsigned int bloom_width = BackWidth / 4 > 0 ? BackWidth / 4 : 1;
+ 		const unsigned int bloom_height = BackHeight / 4 > 0 ? BackHeight / 4 : 1;
+ 		const SdlPostBloom::Plan plan = SdlPostBloom::Make_Plan(PostBloomArmed,
+-			parameters.BloomIntensity, parameters.BloomBlurPasses, bloom_width, bloom_height);
++			effective.BloomIntensity, effective.BloomBlurPasses, bloom_width, bloom_height);
+ 		for (unsigned index = 0; index < plan.Count; ++index) {
+ 			const SdlPostBloom::Pass & pass = plan.Passes[index];
+ 			Command bloom_command;
+@@ -6072,18 +6126,18 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 			bloom_command.PostDestHeight = bloom_height;
+ 			if (pass.Extract) {
+ 				Fill_Pass_Constants(bloom_command.PostConstants, BackWidth, BackHeight,
+-					0.0f, 0.0f, parameters, false);
++					0.0f, 0.0f, effective, false);
+ 			}
+ 			else {
+ 				Fill_Pass_Constants(bloom_command.PostConstants, bloom_width, bloom_height,
+-					pass.BlurX, pass.BlurY, parameters, false);
++					pass.BlurX, pass.BlurY, effective, false);
+ 			}
+ 			Commands.push_back(bloom_command);
+ 		}
+ 		Command command;
+ 		memset(&command, 0, sizeof(command));
+ 		command.IsPostComposite = true;
+-		command.PostWide = parameters.InternalHdr;
++		command.PostWide = effective.InternalHdr;
+ 		command.PostCopy = false;
+ 		command.PostBloom = plan.Glow;
+ 		command.PostSource = plan.GlowSource;
+@@ -6091,7 +6145,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 		// the back buffer when it is the chain's last step, the first chain
+ 		// target when a pass follows it -- dx11post's not-alone routing.
+ 		command.PostDest = step.Destination;
+-		Fill_Post_Constants(command.PostConstants, parameters, false);
++		Fill_Post_Constants(command.PostConstants, effective, false);
+ 		if (!invalidated) {
+ 			Invalidate_Water_Snapshots(BackBuffer, NULL);
+ 			invalidated = true;
+@@ -6111,7 +6165,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 	// buffer from it.  This chain has already written the back buffer, so
+ 	// the finished frame is copied aside and read back through the warps:
+ 	// the same picture, one copy more, on the frames that carry a blast.
+-	if (parameters.WarpCount > 0 && PostWarpArmed
++	if (effective.WarpCount > 0 && PostWarpArmed
+ 		&& PostWarpPipeline != NULL && PostWarpTarget != NULL) {
+ 		Command copy;
+ 		memset(&copy, 0, sizeof(copy));
+@@ -6132,7 +6186,7 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ 		warp.PostDestWidth = BackWidth;
+ 		warp.PostDestHeight = BackHeight;
+ 		Fill_Pass_Constants(warp.PostConstants, BackWidth, BackHeight,
+-			0.0f, 0.0f, parameters, false);
++			0.0f, 0.0f, effective, false);
+ 		Commands.push_back(warp);
+ 	}
+ 	PostResolved = true;
+@@ -6142,6 +6196,11 @@ bool SdlGpuFrame::Run_Post_Chain(const SdlPostParameters & parameters)
+ bool SdlGpuFrame::Run_Post_Occlude(const SdlPostParameters & parameters,
+ 	const float world_from_clip[16], bool has_world)
+ {
++	PostCpuTimer post_cpu_timer(this);
++	// Frame generation (1.31.4): no mid-scene occlusion on a generated picture.
++	if (FrameGenGammaOnly) {
++		return false;
++	}
+ 	if (!PostArmed || SceneBuffer == NULL || !PostOccludeArmed) {
+ 		return false;
+ 	}
+@@ -6400,6 +6459,7 @@ bool SdlGpuFrame::Run_Post_Occlude(const SdlPostParameters & parameters,
+ bool SdlGpuFrame::Run_Post_Sky(const SdlPostParameters & parameters,
+ 	const float world_from_clip[16], bool has_world)
+ {
++	PostCpuTimer post_cpu_timer(this);
+ 	if (!PostArmed || SceneBuffer == NULL || !PostSkyArmed) {
+ 		return false;
+ 	}
+@@ -6475,6 +6535,11 @@ bool SdlGpuFrame::Run_Post_World_Ao(const SdlPostParameters & parameters,
+ 	const float world_from_clip[16], bool has_world,
+ 	float projection_x, float projection_y)
+ {
++	PostCpuTimer post_cpu_timer(this);
++	// Frame generation (1.31.4): no mid-scene occlusion on a generated picture.
++	if (FrameGenGammaOnly) {
++		return false;
++	}
+ 	if (!PostArmed || SceneBuffer == NULL || !PostWorldAoArmed) {
+ 		return false;
+ 	}
+@@ -6654,3 +6719,46 @@ bool SdlGpuFrame::Run_Post_World_Ao(const SdlPostParameters & parameters,
+ 	PostOccluded = true;	// dx11post's Occluded: the finish's AO is skipped
+ 	return true;
+ }
++
++double SdlGpuFrame::Take_Post_Cpu_Ms()
++{
++	const double out = PostCpuSinceTakeMs;
++	PostCpuSinceTakeMs = 0.0;
++	return out;
++}
++
++// The frame-generation bridge (dx11runtime.h): W3DDisplay and W3DView drive the
++// device through these, so neither names the frame.  No frame, no effect.
++void Sdl_FrameGen_Arm_Capture(bool armed)
++{
++	if (s_framegen_frame != NULL)
++		s_framegen_frame->FrameGen_Arm_Capture(armed);
++}
++
++void Sdl_FrameGen_Mark_Scene_End()
++{
++	if (s_framegen_frame != NULL)
++		s_framegen_frame->FrameGen_Mark_Scene_End();
++}
++
++bool Sdl_FrameGen_Replay_Available()
++{
++	return s_framegen_frame != NULL && s_framegen_frame->FrameGen_Replay_Available();
++}
++
++bool Sdl_FrameGen_Replay_Scene(const float view[16], const float projection[16])
++{
++	return s_framegen_frame != NULL && s_framegen_frame->FrameGen_Replay_Scene(view, projection);
++}
++
++void Sdl_FrameGen_Set_Gamma_Only(bool gamma_only)
++{
++	if (s_framegen_frame != NULL)
++		s_framegen_frame->Set_FrameGen_Gamma_Only(gamma_only);
++}
++
++void Sdl_FrameGen_Set_Next_Present_Gen(bool gen)
++{
++	if (s_framegen_frame != NULL)
++		s_framegen_frame->Set_Next_Present_Gen(gen);
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 96ea4cc..166a516 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -41,6 +41,7 @@
+ #include <stdint.h>
+ #include <string>
+ #include <unordered_map>
++#include <utility>
+ #include <vector>
+ 
+ struct SDL_GPUBuffer;
+@@ -304,6 +305,7 @@ public:
+ 	enum TimingBucket
+ 	{
+ 		TIMING_SCENE = 0,
++		TIMING_SHADOW,
+ 		TIMING_POST_BLOOM,
+ 		TIMING_POST_COMPOSITE,
+ 		TIMING_PRESENT,
+@@ -327,6 +329,16 @@ public:
+ 		// SDL_PushGPU*UniformData at replay, and bytes copied into the
+ 		// batch's constant arena at record time.
+ 		uint64_t UniformBytesPushed = 0, UniformBytesRecorded = 0;
++		// The frame-generation census (1.31.4): the shares that decide whether a generated
++		// picture pays -- what recording the scene costs against replaying it, what the
++		// post chain and the sun pass cost, and what stepping the worlds for a generated
++		// picture costs.  GPU figures are fence waits and exist only on serialized runs.
++		double RecordCpuMs = 0;		///< Gpu_Draw recording, the scene's CPU production
++		double RecordPassesMs = 0;	///< Record_Passes replay (sort, group, bind, issue)
++		double PostCpuMs = 0;		///< post-chain recording (chain, occlude, sky, world AO)
++		double ShadowGpuMs = 0, PostGpuMs = 0, SceneGpuMs = 0;
++		double FrameGenWvpMs = 0;	///< the replay variant's world-stepping rewrite
++		uint64_t FrameGenRewritten = 0, GenFrames = 0;
+ 		unsigned Frames = 0;
+ 	};
+ 	DrawStats Take_Draw_Stats();
+@@ -340,6 +352,40 @@ public:
+ 	/// The device asks before building a culled pipeline twin.
+ 	bool Indirect_Enabled() const;
+ 	bool Culling_Enabled() const;
++	/// Frame generation (1.31.4).  While capture is armed, every recorded draw keeps the
++	/// facts the replay variant rewrites it from (its world, its view-projection, its
++	/// model's generation step, and which of its constant blocks carry camera terms).
++	/// At Present the scene's segment -- bounded by the scene-end mark and the last
++	/// flush -- is snapshotted; the generated picture replays it with worlds stepped
++	/// and camera terms recomputed, then records its own interface over it.  Any doubt
++	/// (a flush inside the scene, a draw whose constants cannot be stepped, a resource
++	/// released under the snapshot) refuses the replay and the caller re-records.
++	struct FrameGenDrawMeta
++	{
++		float World[16];		///< the draw's world at record time (row-vector Direct3D form)
++		float ViewProjection[16];	///< view * projection at record time
++		float Delta[16];		///< shown-to-generated rigid step; identity when not valid
++		bool DeltaValid = false;
++		uint8_t VertexKind = 0;	///< 0 other, 1 generated block, 2 bank WVP at c4, 3 bank WVP at c2, 4 screen-space
++		uint8_t PixelKind = 0;	///< 0 plain, 1 engine shadow terms, 2 modern water, 3 shore, 4 water visual blocks
++		float ViewportMinZ = 0.0f, ViewportMaxZ = 1.0f;
++	};
++	void FrameGen_Arm_Capture(bool armed);
++	bool FrameGen_Capture_Armed() const { return FrameGenCaptureArmed; }
++	void FrameGen_Set_Last_Meta(const FrameGenDrawMeta &meta);
++	void FrameGen_Mark_Scene_End();
++	void FrameGen_Segment_Start();
++	void Set_FrameGen_Sun(const float view_projection[16]);
++	bool FrameGen_Replay_Available() const { return FrameGenSnapshotValid; }
++	bool FrameGen_Replay_Scene(const float view[16], const float projection[16]);
++	void Set_FrameGen_Gamma_Only(bool gamma_only) { FrameGenGammaOnly = gamma_only; }
++	void Set_Next_Present_Gen(bool gen) { NextPresentIsGen = gen; }
++	bool Present_Is_Gen() const { return PresentWasGen; }
++	void Set_Timing_Bucket(int bucket) { TimingBucket = bucket; }
++	void Note_Record_Cpu(double ms) { DrawStatsAccum.RecordCpuMs += ms; }
++	void Note_Post_Cpu(double ms) { DrawStatsAccum.PostCpuMs += ms; PostCpuSinceTakeMs += ms; }
++	double Take_Post_Cpu_Ms();
++	double PostCpuSinceTakeMs = 0;	///< post CPU since the governor last drained it
+ 	/// Every windowed Present so far made to a window that was not visible, and with no drawable.
+ 	unsigned int Presents_Not_Visible() const { return NotVisibleTotal; }
+ 	unsigned int Presents_Not_Shown() const { return NotShownTotal; }
+@@ -1051,6 +1097,32 @@ private:
+ 	bool Ensure_Cull_Pipeline();
+ 	/// After a batch submit: poll the culling readback, queue the next.
+ 	void Service_Cull_Readback(bool submitted);
++	// Frame generation (1.31.4): the capture, the snapshot, and the replay's state.
++	bool FrameGenCaptureArmed = false;
++	bool FrameGenGammaOnly = false;
++	bool NextPresentIsGen = false;
++	bool PresentWasGen = false;
++	std::vector<FrameGenDrawMeta> FrameGenMeta;	///< parallel to Draws while capture is armed
++	bool FrameGenMarkValid = false;
++	size_t FrameGenMarkCommands = 0, FrameGenMarkUploads = 0;
++	uint64_t FrameGenMarkBatch = 0, FrameGenSegmentBatch = 0;
++	bool FrameGenSunValid = false;
++	float FrameGenSunViewProjection[16] = {};
++	bool FrameGenSnapshotValid = false;
++	std::vector<Command> FrameGenCommands;
++	std::vector<SdlTarget> FrameGenTargets;
++	std::vector<SdlRecordedDraw> FrameGenDraws;
++	std::vector<FrameGenDrawMeta> FrameGenSnapshotMeta;
++	std::vector<ArenaByte> FrameGenStreamBytes, FrameGenUploadBytes, FrameGenConstantBytes;
++	std::vector<Upload> FrameGenUploads;
++	uint32_t FrameGenLastConstants[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS] = {};
++	uint32_t FrameGenLastConstantsSize[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS] = {};
++	float FrameGenSnapshotSun[16] = {};
++	bool FrameGenSnapshotSunValid = false;
++	void FrameGen_Take_Snapshot();
++	bool FrameGen_Rewrite_Draw(SdlRecordedDraw &draw, const FrameGenDrawMeta &meta,
++		const float view[16], const float projection[16], const float view_projection[16],
++		const float world_from_clip[16], std::vector<std::pair<uint32_t, uint32_t> > &rewritten);
+ 
+ 	// The gamma pass, made the first time a ramp is not the identity.
+ 	SDL_GPUShader * GammaVertex;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index 20af8d9..a6d0b4c 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -281,6 +281,18 @@ void SdlGpuFrame::Record_Draw(const SdlRecordedDraw & draw)
+ 	command.Target = Target_Index();
+ 	Draws.push_back(draw);
+ 	Commands.push_back(command);
++
++	// Frame generation (1.31.4): the meta vector stays parallel to Draws while capture
++	// is armed; the device fills this entry in right after recording (native draws keep
++	// the default, which refuses the replay -- their constants are not ours to step).
++	if (FrameGenCaptureArmed) {
++		FrameGenDrawMeta meta;
++		memset(meta.World, 0, sizeof(meta.World));
++		memset(meta.ViewProjection, 0, sizeof(meta.ViewProjection));
++		memset(meta.Delta, 0, sizeof(meta.Delta));
++		for (int i = 0; i < 4; ++i) meta.World[i * 5] = meta.ViewProjection[i * 5] = meta.Delta[i * 5] = 1.0f;
++		FrameGenMeta.push_back(meta);
++	}
+ }
+ 
+ static bool valid_native_draw(const SdlTarget &target, const SdlRecordedDraw &source,
+@@ -410,7 +422,9 @@ void SdlGpuFrame::End_Batch()
+ 	for (size_t i = 0; i < DeadBuffers.size(); ++i) SDL_ReleaseGPUBuffer(GpuDevice, DeadBuffers[i]);
+ 	DeadTextures.clear();
+ 	DeadBuffers.clear();
++	FrameGenMeta.clear();
+ 	++BatchNumber;
++	FrameGenSegmentBatch = BatchNumber;
+ }
+ 
+ // The copy pass: the staging stream into its GPU buffer, and the queued uploads into the GPU copies,
+@@ -620,6 +634,13 @@ void SdlGpuFrame::Record_Blit(SDL_GPUTexture * source, const int32_t source_rect
+ // the frame's, and a draw with no depth surface bound has its depth state off instead.
+ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream, size_t begin, size_t end)
+ {
++	// The frame-generation census (1.31.4): replay's own CPU, beside recording's.
++	struct PassesTimer
++	{
++		SdlGpuFrame *Frame;
++		Uint64 Start;
++		~PassesTimer() { Frame->DrawStatsAccum.RecordPassesMs += (double)(SDL_GetTicksNS() - Start) / 1.0e6; }
++	} passes_timer = { this, SDL_GetTicksNS() };
+ 	SDL_GPURenderPass * pass = NULL;
+ 	uint32_t pass_target = 0;
+ 	// A whole-target clear waits to be the load operation of the next pass over its own target.
+@@ -1502,3 +1523,505 @@ bool SdlSceneCaptureRequest::Same_Identity(const SdlSceneCaptureRequest &other)
+ bool SdlGpuFrame::Has_Pending_Work() const { return !Commands.empty() || !Uploads.empty() || !Draws.empty() || !StreamBytes.empty() || !UploadBytes.empty() || !ConstantBytes.empty() || !DeadTextures.empty() || !DeadBuffers.empty(); }
+ 
+ void SdlGpuFrame::Discard_Pending_Work_For_Teardown() { End_Batch(); }
++
++// -------------------------------------------------------------------------------------------------
++// Frame generation (1.31.4): the replay variant.  A full picture that planned a generated twin
++// leaves its scene segment behind at Present; the twin restores it, steps every draw's world to
++// its generated pose, recomputes the camera terms in its constant blocks, re-sorts the
++// transparent runs for the new camera, and records its own interface over the result.  What
++// cannot be stepped refuses the whole replay and the caller re-records the scene instead --
++// a generated picture is never a wrong picture.
++
++namespace {
++
++void fg_multiply(const float left[16], const float right[16], float result[16])
++{
++	for (unsigned row = 0; row < 4; ++row) {
++		for (unsigned column = 0; column < 4; ++column) {
++			float sum = 0.0f;
++			for (unsigned index = 0; index < 4; ++index) {
++				sum += left[row * 4 + index] * right[index * 4 + column];
++			}
++			result[row * 4 + column] = sum;
++		}
++	}
++}
++
++void fg_transpose(const float source[16], float result[16])
++{
++	for (unsigned row = 0; row < 4; ++row)
++		for (unsigned column = 0; column < 4; ++column)
++			result[row * 4 + column] = source[column * 4 + row];
++}
++
++// The same double-intermediate inverse the water constants use (PosixDevice9Draw.cpp).
++bool fg_inverse(const float source[16], float result[16])
++{
++	double rows[4][8];
++	for (unsigned r = 0; r < 4; ++r)
++		for (unsigned c = 0; c < 8; ++c)
++			rows[r][c] = c < 4 ? source[r * 4 + c] : (c - 4 == r ? 1.0 : 0.0);
++	for (unsigned c = 0; c < 4; ++c) {
++		unsigned pivot = c;
++		for (unsigned r = c + 1; r < 4; ++r)
++			if (fabs(rows[r][c]) > fabs(rows[pivot][c])) pivot = r;
++		if (!std::isfinite(rows[pivot][c]) || fabs(rows[pivot][c]) < 1e-15) return false;
++		for (unsigned k = 0; k < 8; ++k) {
++			const double saved = rows[c][k]; rows[c][k] = rows[pivot][k]; rows[pivot][k] = saved;
++		}
++		const double scale = rows[c][c];
++		for (unsigned k = 0; k < 8; ++k) rows[c][k] /= scale;
++		for (unsigned r = 0; r < 4; ++r) {
++			if (r == c) continue;
++			const double factor = rows[r][c];
++			for (unsigned k = 0; k < 8; ++k) rows[r][k] -= factor * rows[c][k];
++		}
++	}
++	for (unsigned r = 0; r < 4; ++r)
++		for (unsigned c = 0; c < 4; ++c) result[r * 4 + c] = (float)rows[r][c + 4];
++	return true;
++}
++
++// The inverse transpose of the upper three by three, for the normals (PosixDevice9Draw.cpp's).
++void fg_inverse_transpose(const float s[16], float result[16])
++{
++	const float a = s[0], b = s[1], c = s[2];
++	const float d = s[4], e = s[5], f = s[6];
++	const float g = s[8], h = s[9], i = s[10];
++	const float determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
++	memset(result, 0, 16 * sizeof(float));
++	result[0] = result[5] = result[10] = result[15] = 1.0f;
++	if (determinant == 0.0f) {
++		return;
++	}
++	const float scale = 1.0f / determinant;
++	result[0] = (e * i - f * h) * scale;
++	result[1] = (f * g - d * i) * scale;
++	result[2] = (d * h - e * g) * scale;
++	result[4] = (c * h - b * i) * scale;
++	result[5] = (a * i - c * g) * scale;
++	result[6] = (b * g - a * h) * scale;
++	result[8] = (b * f - c * e) * scale;
++	result[9] = (c * d - a * f) * scale;
++	result[10] = (a * e - b * d) * scale;
++}
++
++// Compose a viewport's depth range into an unprojection, as Build_Water_Constants and
++// Set_Sun_Shadow_Parameters do: SV_Position.z and sampled depth both carry the range.
++void fg_fold_depth_range(float matrix[16], float min_z, float max_z)
++{
++	const float depth_range = max_z - min_z;
++	if (depth_range <= 1.0e-8f)
++		return;
++	for (unsigned column = 0; column < 4; ++column) {
++		const float z = matrix[8 + column] / depth_range;
++		matrix[12 + column] -= min_z * z;
++		matrix[8 + column] = z;
++	}
++}
++
++}  // namespace
++
++void SdlGpuFrame::FrameGen_Arm_Capture(bool armed)
++{
++	FrameGenCaptureArmed = armed;
++	// A new capture supersedes any snapshot an earlier picture left behind:
++	// replaying a stale pair would show poses from the wrong tick.
++	FrameGenMarkValid = false;
++	FrameGenSnapshotValid = false;
++	FrameGenSunValid = false;
++}
++
++void SdlGpuFrame::FrameGen_Set_Last_Meta(const FrameGenDrawMeta &meta)
++{
++	if (FrameGenCaptureArmed && !FrameGenMeta.empty())
++		FrameGenMeta.back() = meta;
++}
++
++void SdlGpuFrame::FrameGen_Mark_Scene_End()
++{
++	if (!FrameGenCaptureArmed)
++		return;
++	FrameGenMarkValid = true;
++	FrameGenMarkCommands = Commands.size();
++	FrameGenMarkUploads = Uploads.size();
++	FrameGenMarkBatch = BatchNumber;
++}
++
++void SdlGpuFrame::FrameGen_Segment_Start()
++{
++	FrameGenSegmentBatch = BatchNumber;
++}
++
++void SdlGpuFrame::Set_FrameGen_Sun(const float view_projection[16])
++{
++	memcpy(FrameGenSunViewProjection, view_projection, sizeof(FrameGenSunViewProjection));
++	FrameGenSunValid = true;
++}
++
++void SdlGpuFrame::FrameGen_Take_Snapshot()
++{
++	FrameGenSnapshotValid = false;
++	if (!FrameGenMarkValid)
++		return;
++	// One flush-free segment from its start to the scene's end, and nothing flushed
++	// after the mark either: the snapshot is the whole scene or it is nothing.
++	if (FrameGenMarkBatch != FrameGenSegmentBatch || BatchNumber != FrameGenMarkBatch)
++		return;
++	// A resource released under the snapshot would be replayed after its release.
++	if (!DeadTextures.empty() || !DeadBuffers.empty())
++		return;
++	if (FrameGenMeta.size() != Draws.size())
++		return;
++
++	FrameGenCommands.clear();
++	FrameGenDraws.clear();
++	FrameGenSnapshotMeta.clear();
++	std::vector<int32_t> draw_remap(Draws.size(), -1);
++	float reference_vp[16];
++	bool reference_set = false;
++	for (size_t i = 0; i < FrameGenMarkCommands; ++i) {
++		const Command &command = Commands[i];
++		// The post chain's own work does not replay: a generated picture's post is
++		// the bring-down alone.  The sky stays -- it is the scene's background, and
++		// a refresh of camera lag on a distant dome is under a pixel.
++		if (command.IsPostComposite || command.IsPostBloomPass || command.IsPostChainPass
++			|| command.IsPostOccludePass || command.IsPostHazePass || command.IsPostAoLightPass
++			|| command.IsPostWorldAoPass || command.IsPostFadePass || command.IsPostHeatSplatPass
++			|| command.IsPostHeatPass || command.IsPostWarpPass || command.PostDepthSnapshot)
++			continue;
++		if (command.IsBlit) {
++			// Water's snapshots replay (they re-copy the generated scene's depth);
++			// the post chain's copies into its own targets do not.
++			SDL_GPUTexture *destination = command.BlitDestination;
++			if (destination == PostSceneCopy || destination == PostDepthTexture
++				|| destination == PostAoFactor || destination == PostHeatTarget
++				|| destination == PostHeatCopy || destination == PostHeatDepth
++				|| destination == ChainTargets[0] || destination == ChainTargets[1]
++				|| destination == BloomTargets[0] || destination == BloomTargets[1]
++				|| destination == PostWorldAoTargets[0] || destination == PostWorldAoTargets[1])
++				continue;
++		}
++		if (command.IsDraw || command.IsRect) {
++			// Only the scene's own targets: a mirror's nested scene keeps the full
++			// picture's reflection, which a refresh of lag does not show -- and its
++			// clears must not replay either, or the mirror would show the clear.
++			const SdlTarget &target = Targets[command.Target];
++			const bool scene_target = target.Colour == SceneBuffer || target.Colour == BackBuffer
++				|| (target.Colour == NULL && target.Depth == DepthStencil);
++			if (!scene_target)
++				continue;
++		}
++		if (command.IsDraw) {
++			const SdlRecordedDraw &draw = Draws[command.Draw];
++			const FrameGenDrawMeta &meta = FrameGenMeta[command.Draw];
++			// A draw whose vertex constants cannot be stepped refuses the replay:
++			// an unknown bank, or a native draw's blocks.
++			if (meta.VertexKind == 0 && draw.VertexConstantsSize > 0)
++				return;
++			if (meta.VertexKind == 1 && draw.VertexConstantsSize != sizeof(SdlVertexConstants))
++				return;
++			if (meta.VertexKind == 2 && draw.VertexConstantsSize < 8 * 16)
++				return;
++			if (meta.VertexKind == 3 && draw.VertexConstantsSize < 6 * 16)
++				return;
++			// One camera steps the whole replay: a second view's scene (the
++			// observer window) was recorded under another, and rewriting it
++			// with this one would put its world in the wrong place.
++			if (meta.VertexKind == 1 || meta.VertexKind == 2 || meta.VertexKind == 3) {
++				if (!reference_set) {
++					memcpy(reference_vp, meta.ViewProjection, sizeof(reference_vp));
++					reference_set = true;
++				} else if (memcmp(reference_vp, meta.ViewProjection, sizeof(reference_vp)) != 0) {
++					return;
++				}
++			}
++			if (draw_remap[command.Draw] < 0) {
++				draw_remap[command.Draw] = (int32_t)FrameGenDraws.size();
++				FrameGenDraws.push_back(draw);
++				FrameGenSnapshotMeta.push_back(meta);
++			}
++		}
++		Command kept = command;
++		if (kept.IsDraw)
++			kept.Draw = (uint32_t)draw_remap[command.Draw];
++		FrameGenCommands.push_back(kept);
++	}
++	if (FrameGenDraws.empty())
++		return;
++	FrameGenTargets = Targets;
++	FrameGenStreamBytes = StreamBytes;
++	FrameGenUploadBytes = UploadBytes;
++	FrameGenConstantBytes = ConstantBytes;
++	FrameGenUploads.assign(Uploads.begin(), Uploads.begin() + FrameGenMarkUploads);
++	memcpy(FrameGenLastConstants, LastConstants, sizeof(LastConstants));
++	memcpy(FrameGenLastConstantsSize, LastConstantsSize, sizeof(LastConstantsSize));
++	memcpy(FrameGenSnapshotSun, FrameGenSunViewProjection, sizeof(FrameGenSnapshotSun));
++	FrameGenSnapshotSunValid = FrameGenSunValid;
++	FrameGenSnapshotValid = true;
++}
++
++bool SdlGpuFrame::FrameGen_Rewrite_Draw(SdlRecordedDraw &draw, const FrameGenDrawMeta &meta,
++	const float view[16], const float projection[16], const float view_projection[16],
++	const float world_from_clip[16], std::vector<std::pair<uint32_t, uint32_t> > &rewritten)
++{
++	(void)rewritten;	// Constants() dedups against the last block of each slot, which is where
++						// identical stepped worlds repeat; a wider cache bought nothing measured.
++	float gen_world[16];
++	if (meta.DeltaValid)
++		fg_multiply(meta.World, meta.Delta, gen_world);
++	else
++		memcpy(gen_world, meta.World, sizeof(gen_world));
++
++	switch (meta.VertexKind) {
++	case 1: {	// the generated fixed-function block: its head is the camera's
++		if (draw.VertexConstantsSize != sizeof(SdlVertexConstants))
++			return false;
++		SdlVertexConstants block;
++		memcpy(&block, &ConstantBytes[draw.VertexConstants].Value, sizeof(block));
++		float world_view[16];
++		fg_multiply(gen_world, view, world_view);
++		fg_multiply(world_view, projection, block.WorldViewProjection);
++		memcpy(block.WorldView, world_view, sizeof(block.WorldView));
++		fg_inverse_transpose(world_view, block.NormalTransform);
++		// The hemisphere blend's world-up in camera space (Build_Constants
++		// packs the view's third row there when it is armed).
++		if (block.MaterialPower[1] != 0.0f || block.MaterialPower[2] != 0.0f
++			|| block.MaterialPower[3] != 0.0f)
++			memcpy(block.MaterialPower + 1, view + 8, 3 * sizeof(float));
++		draw.VertexConstants = Constants(0, &block, sizeof(block), 0);
++		break;
++	}
++	case 2:
++	case 3: {	// an engine register bank: the WVP register is transposed, at c4 or c2
++		const unsigned reg = meta.VertexKind == 2 ? 4 : 2;
++		if (draw.VertexConstantsSize < (reg + 4) * 16)
++			return false;
++		std::vector<uint8_t> bank(draw.VertexConstantsSize);
++		memcpy(&bank[0], &ConstantBytes[draw.VertexConstants].Value, draw.VertexConstantsSize);
++		float captured_wvp[16];
++		fg_transpose((const float *)&bank[reg * 16], captured_wvp);
++		float inverse_vp[16];
++		if (!fg_inverse(meta.ViewProjection, inverse_vp))
++			return false;
++		float world[16];
++		fg_multiply(captured_wvp, inverse_vp, world);
++		if (meta.DeltaValid) {
++			float stepped[16];
++			fg_multiply(world, meta.Delta, stepped);
++			memcpy(world, stepped, sizeof(world));
++		}
++		float gen_wvp[16];
++		fg_multiply(world, view_projection, gen_wvp);
++		fg_transpose(gen_wvp, (float *)&bank[reg * 16]);
++		draw.VertexConstants = Constants(0, &bank[0], draw.VertexConstantsSize, 0);
++		break;
++	}
++	case 4:	// screen-space: no world to step
++		break;
++	default:
++		if (draw.VertexConstantsSize > 0)
++			return false;
++		break;
++	}
++
++	if (draw.PixelConstantsSize == 0)
++		return true;
++	switch (meta.PixelKind) {
++	case 1:
++	case 5: {	// the engine receiver block: shadow terms, or the world unprojection alone
++		if (draw.PixelConstantsSize != sizeof(SdlEnginePixelConstants))
++			return false;
++		SdlEnginePixelConstants block;
++		memcpy(&block, &ConstantBytes[draw.PixelConstants].Value, sizeof(block));
++		memcpy(block.WorldFromClip, world_from_clip, sizeof(block.WorldFromClip));
++		if (meta.PixelKind == 1) {
++			if (!FrameGenSnapshotSunValid)
++				return false;
++			float from_clip[16];
++			fg_multiply(world_from_clip, FrameGenSnapshotSun, from_clip);
++			fg_fold_depth_range(from_clip, meta.ViewportMinZ, meta.ViewportMaxZ);
++			memcpy(block.ShadowFromClip, from_clip, sizeof(block.ShadowFromClip));
++		}
++		draw.PixelConstants = Constants(1, &block, sizeof(block), 0);
++		break;
++	}
++	case 2:
++	case 4: {	// modern water (the visual block leads with the same water prefix)
++		const uint32_t expected = meta.PixelKind == 2 ? (uint32_t)sizeof(SdlWaterPixelConstants)
++			: (uint32_t)sizeof(SdlWaterVisualPixelConstants);
++		if (draw.PixelConstantsSize != expected)
++			return false;
++		std::vector<uint8_t> bytes(draw.PixelConstantsSize);
++		memcpy(&bytes[0], &ConstantBytes[draw.PixelConstants].Value, draw.PixelConstantsSize);
++		float folded[16];
++		memcpy(folded, world_from_clip, sizeof(folded));
++		fg_fold_depth_range(folded, meta.ViewportMinZ, meta.ViewportMaxZ);
++		memcpy(&bytes[offsetof(SdlWaterPixelConstants, WorldFromClip)], folded, sizeof(folded));
++		float clip_from_world[16];
++		if (!fg_inverse(folded, clip_from_world))
++			return false;
++		memcpy(&bytes[offsetof(SdlWaterPixelConstants, ClipFromWorld)], clip_from_world, sizeof(clip_from_world));
++		float inverse_view[16];
++		if (!fg_inverse(view, inverse_view))
++			return false;
++		memcpy(&bytes[offsetof(SdlWaterPixelConstants, CameraPosition)], &inverse_view[12], 3 * sizeof(float));
++		draw.PixelConstants = Constants(1, &bytes[0], draw.PixelConstantsSize, 0);
++		if (draw.VertexWaterConstantsSize > 0)
++			draw.VertexWaterConstants = draw.PixelConstants;
++		break;
++	}
++	case 3: {	// the authored-surf wrapper: its unprojection is the water's
++		if (draw.PixelConstantsSize != sizeof(SdlShorePixelConstants))
++			return false;
++		SdlShorePixelConstants block;
++		memcpy(&block, &ConstantBytes[draw.PixelConstants].Value, sizeof(block));
++		memcpy(block.WorldFromClip, world_from_clip, sizeof(block.WorldFromClip));
++		fg_fold_depth_range(block.WorldFromClip, meta.ViewportMinZ, meta.ViewportMaxZ);
++		draw.PixelConstants = Constants(1, &block, sizeof(block), 0);
++		break;
++	}
++	default:
++		break;
++	}
++	return true;
++}
++
++bool SdlGpuFrame::FrameGen_Replay_Scene(const float view[16], const float projection[16])
++{
++	if (!FrameGenSnapshotValid)
++		return false;
++	if (!Draws.empty())
++		return false;
++	const Uint64 rewrite_start = SDL_GetTicksNS();
++	float view_projection[16];
++	fg_multiply(view, projection, view_projection);
++	float world_from_clip[16];
++	if (!fg_inverse(view_projection, world_from_clip))
++		return false;
++
++	// The batch as Begin_Render left it, to put back if any draw refuses its step.
++	const size_t saved_commands = Commands.size();
++	const size_t saved_targets = Targets.size();
++	const size_t saved_stream = StreamBytes.size();
++	const size_t saved_upload_bytes = UploadBytes.size();
++	const size_t saved_constants = ConstantBytes.size();
++	const size_t saved_uploads = Uploads.size();
++	uint32_t saved_last[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS];
++	uint32_t saved_last_size[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS];
++	memcpy(saved_last, LastConstants, sizeof(saved_last));
++	memcpy(saved_last_size, LastConstantsSize, sizeof(saved_last_size));
++	const bool saved_resolved = PostResolved, saved_used = PostSceneUsed;
++	auto rollback = [&]() {
++		Commands.resize(saved_commands);
++		Targets.resize(saved_targets);
++		Draws.clear();
++		StreamBytes.resize(saved_stream);
++		UploadBytes.resize(saved_upload_bytes);
++		ConstantBytes.resize(saved_constants);
++		Uploads.resize(saved_uploads);
++		memcpy(LastConstants, saved_last, sizeof(LastConstants));
++		memcpy(LastConstantsSize, saved_last_size, sizeof(LastConstantsSize));
++		PostResolved = saved_resolved;
++		PostSceneUsed = saved_used;
++	};
++
++	const uint32_t stream_base = (uint32_t)StreamBytes.size();
++	const uint32_t upload_base = (uint32_t)UploadBytes.size();
++	const uint32_t constant_base = (uint32_t)ConstantBytes.size();
++	const uint32_t target_base = (uint32_t)Targets.size();
++	StreamBytes.insert(StreamBytes.end(), FrameGenStreamBytes.begin(), FrameGenStreamBytes.end());
++	UploadBytes.insert(UploadBytes.end(), FrameGenUploadBytes.begin(), FrameGenUploadBytes.end());
++	ConstantBytes.insert(ConstantBytes.end(), FrameGenConstantBytes.begin(), FrameGenConstantBytes.end());
++	Targets.insert(Targets.end(), FrameGenTargets.begin(), FrameGenTargets.end());
++	for (size_t i = 0; i < FrameGenUploads.size(); ++i) {
++		Upload upload = FrameGenUploads[i];
++		upload.Offset += upload_base;
++		Uploads.push_back(upload);
++	}
++	for (unsigned stage = 0; stage < 2; ++stage) {
++		for (unsigned slot = 0; slot < SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS; ++slot) {
++			if (FrameGenLastConstantsSize[stage][slot] > 0) {
++				LastConstants[stage][slot] = FrameGenLastConstants[stage][slot] + constant_base;
++				LastConstantsSize[stage][slot] = FrameGenLastConstantsSize[stage][slot];
++			}
++		}
++	}
++	const size_t first_command = Commands.size();
++	for (size_t i = 0; i < FrameGenDraws.size(); ++i) {
++		SdlRecordedDraw draw = FrameGenDraws[i];
++		if (draw.VertexBuffer == NULL)
++			draw.VertexOffset += stream_base;
++		if (draw.IndexBuffer == NULL && draw.IndexSize != 0)
++			draw.IndexOffset += stream_base;
++		if (draw.VertexConstantsSize > 0)
++			draw.VertexConstants += constant_base;
++		if (draw.VertexWaterConstantsSize > 0)
++			draw.VertexWaterConstants += constant_base;
++		if (draw.PixelConstantsSize > 0)
++			draw.PixelConstants += constant_base;
++		for (unsigned block = 0; block < SdlRecordedDraw::WATER_PIXEL_BLOCKS; ++block) {
++			if (draw.PixelWaterConstantsSize[block] > 0)
++				draw.PixelWaterConstants[block] += constant_base;
++		}
++		Draws.push_back(draw);
++	}
++	std::vector<std::pair<uint32_t, uint32_t> > rewritten;
++	for (size_t i = 0; i < Draws.size(); ++i) {
++		if (!FrameGen_Rewrite_Draw(Draws[i], FrameGenSnapshotMeta[i], view, projection,
++				view_projection, world_from_clip, rewritten)) {
++			rollback();
++			return false;
++		}
++	}
++	for (size_t i = 0; i < FrameGenCommands.size(); ++i) {
++		Command command = FrameGenCommands[i];
++		if (command.IsDraw || command.IsRect)
++			command.Target += target_base;
++		Commands.push_back(command);
++	}
++
++	// The transparent runs re-sorted for this camera: the full picture sorted them
++	// for its own, and a refresh of camera travel inverts the near pairs.  Far first,
++	// stable, within consecutive unsortable draws on one target.
++	auto gen_depth = [&](size_t draw_index) {
++		const FrameGenDrawMeta &meta = FrameGenSnapshotMeta[draw_index];
++		float world[16];
++		if (meta.DeltaValid)
++			fg_multiply(meta.World, meta.Delta, world);
++		else
++			memcpy(world, meta.World, sizeof(world));
++		const float x = world[12], y = world[13], z = world[14];
++		return x * view_projection[3] + y * view_projection[7] + z * view_projection[11]
++			+ view_projection[15];
++	};
++	for (size_t seg = first_command; seg < Commands.size(); ) {
++		auto transparent = [&](size_t ci) {
++			const Command &c = Commands[ci];
++			return c.IsDraw && !Draws[c.Draw].SortableOpaque;
++		};
++		if (!transparent(seg)) { ++seg; continue; }
++		size_t seg_end = seg + 1;
++		while (seg_end < Commands.size() && transparent(seg_end)
++			&& Commands[seg_end].Target == Commands[seg].Target)
++			++seg_end;
++		std::stable_sort(Commands.begin() + seg, Commands.begin() + seg_end,
++			[&](const Command &a, const Command &b) {
++				return gen_depth(a.Draw) > gen_depth(b.Draw);
++			});
++		seg = seg_end;
++	}
++
++	// The scene is in the batch unresolved: Present's bring-down finishes it, as it
++	// finishes a frame whose chain never ran.
++	PostResolved = false;
++	PostSceneUsed = true;
++	PostOccluded = false;
++	PostHazed = false;
++	PostFaded = false;
++	PostHeated = false;
++	FrameGenSnapshotValid = false;
++	DrawStatsAccum.FrameGenWvpMs += (double)(SDL_GetTicksNS() - rewrite_start) / 1.0e6;
++	DrawStatsAccum.FrameGenRewritten += Draws.size();
++	return true;
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+index d38ae24..d12d545 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+@@ -1,4 +1,5 @@
+ #include "SdlPostProcess.h"
++#include "SdlPostTier.h"
+ #include "SdlPostShader.h"
+ #include "sdl3shadercompile.h"
+ #include <SDL3/SDL.h>
+@@ -9,6 +10,11 @@
+ #include <cstring>
+ #include <vector>
+ 
++// The engine-side census totals (GameClient.cpp): shadow-pass CPU and the
++// bone re-pose a generated picture pays again.
++extern double TheShadowMapMSTotal;
++extern double TheBoneReposeMSTotal;
++
+ namespace {
+ constexpr unsigned FLOAT_FORMAT = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+ constexpr unsigned CLARITY_BLUR_PASSES = 2;
+@@ -113,6 +119,26 @@ struct SdlPostProcess::Impl
+                         (unsigned long long)ds.CulledSampledOffered);
+                 }
+             }
++        
++            // The frame-generation census (1.31.4): what a generated picture
++            // skips, priced per frame -- the shadow pass's share, recording
++            // against replay, the post chain's share at its tier, the bone
++            // re-pose a generated picture pays again, and the WVP rewrite.
++            if (ds.Frames) {
++                static double last_shadow_cpu = 0.0, last_bone_cpu = 0.0;
++                const double f = (double)ds.Frames;
++                const double shadow_cpu = (TheShadowMapMSTotal - last_shadow_cpu) / f;
++                const double bone_cpu = (TheBoneReposeMSTotal - last_bone_cpu) / f;
++                last_shadow_cpu = TheShadowMapMSTotal;
++                last_bone_cpu = TheBoneReposeMSTotal;
++                const int tier = Owner->Post_Tier_State();
++                std::fprintf(stderr, "[prof] framegen: shadow cpu %.2f gpu %.2f | record %.2f replay %.2f | post cpu %.2f gpu %.2f tier %s | bones %.2f | wvp %.2f (%llu draws) | gen %llu/%u\n",
++                    shadow_cpu, ds.ShadowGpuMs / f, ds.RecordCpuMs / f, ds.RecordPassesMs / f,
++                    ds.PostCpuMs / f, ds.PostGpuMs / f,
++                    tier == SdlPostTier::TIER_FULL ? "full" : tier == SdlPostTier::TIER_REDUCED ? "reduced" : "off",
++                    bone_cpu, ds.FrameGenWvpMs / f, (unsigned long long)ds.FrameGenRewritten,
++                    (unsigned long long)ds.GenFrames, ds.Frames);
++            }
+         }
+         for (ProfStat &st : ProfStats) st = {};
+         ProfFrames = 0; ProfDraws = 0;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+index f03fc2b..82db9f3 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+@@ -22,9 +22,10 @@ namespace SdlQualityGovernor
+ 		STEP_FULL = 0,			///< post tier as decided, render scale as chosen
+ 		STEP_POST_REDUCED = 1,	///< post tier forced reduced
+ 		STEP_POST_OFF = 2,		///< post chain off
+-		STEP_RENDER_75 = 3,		///< post off, renders at 75% (live recompose)
+-		STEP_RENDER_50 = 4,		///< post off, renders at 50% (live recompose)
+-		STEP_COUNT = 5
++		STEP_FRAMEGEN = 3,		///< post off, generated pictures between full ones (1.31.4)
++		STEP_RENDER_75 = 4,		///< post off, renders at 75% (live recompose), generation stays on
++		STEP_RENDER_50 = 5,		///< post off, renders at 50% (live recompose), generation stays on
++		STEP_COUNT = 6
+ 	};
+ 
+ 	struct State
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
+index 2f47c4c..c19dc18 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DModelDraw.cpp
+@@ -3173,70 +3173,88 @@ void W3DModelDraw::stopClientParticleSystems()
+ 	DANGER WARNING READ ME
+ 	DANGER WARNING READ ME
+ */
+-void W3DModelDraw::handleClientTurretPositioning()
++Bool W3DModelDraw::readTurretLogic(Int tslot, Real &angle, Real &pitch)
++{
++	angle = 0;
++	pitch = 0;
++	if (!m_curState || !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
++		return FALSE;
++	const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
++	if (!tur.m_turretAngleBone && !tur.m_turretPitchBone)
++		return FALSE;
++	const Object *obj = getDrawable()->getObject();
++	if (obj)
++	{
++		const AIUpdateInterface* ai = obj->getAIUpdateInterface();
++		if (ai)
++			ai->getTurretRotAndPitch((WhichTurretType)tslot, &angle, &pitch);
++	}
++	if (tur.m_turretAngleBone != 0)
++		angle += tur.m_turretArtAngle;
++	if (tur.m_turretPitchBone != 0)
++		pitch += tur.m_turretArtPitch;
++	return TRUE;
++}
++
++void W3DModelDraw::applyTurretBones(Int tslot, Real turretAngle, Real turretPitch)
+ {
+ 	if (!m_curState || !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
+ 		return;
++	const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
+ 
+-	for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++	// do turret, if any
++	if (tur.m_turretAngleBone != 0)
+ 	{
+-		const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
+-		Real turretAngle = 0;
+-		Real turretPitch = 0;
+-		if (tur.m_turretAngleBone || tur.m_turretPitchBone)
++		Matrix3D turretXfrm(1);
++		turretXfrm.Rotate_Z(turretAngle);
++		if (m_renderObject)
+ 		{
+-			const Object *obj = getDrawable()->getObject();
+-			if (obj)
+-			{
+-				const AIUpdateInterface* ai = obj->getAIUpdateInterface();
+-				if (ai)
+-					ai->getTurretRotAndPitch((WhichTurretType)tslot, &turretAngle, &turretPitch);
+-			}
+-
+-			// do turret, if any
+-			if (tur.m_turretAngleBone != 0)
+-			{
+-				if (m_curState)
+-					turretAngle += tur.m_turretArtAngle;
+-				Matrix3D turretXfrm(1);
+-				turretXfrm.Rotate_Z(turretAngle);
+-				if (m_renderObject)
+-				{
+-					m_renderObject->Capture_Bone( tur.m_turretAngleBone );
+-					m_renderObject->Control_Bone( tur.m_turretAngleBone, turretXfrm );	
+-				}
+-			}
++			m_renderObject->Capture_Bone( tur.m_turretAngleBone );
++			m_renderObject->Control_Bone( tur.m_turretAngleBone, turretXfrm );
++		}
++	}
+ 
+-			// do turret pitch, if any.  The pitch the fork's data gave a stabilized gun is the logic's aim:
+-			// under Classic Graphics the barrel stays as modelled, as EA's tanks had it
+-			if (tur.m_turretPitchBone != 0 && !(TheGlobalData->m_classicGraphics && getW3DModelDrawModuleData()->m_stabilizedTurretPitch))
+-			{
+-				if (m_curState)
+-					turretPitch += tur.m_turretArtPitch;
+-				// The logic aims from a hull that never tilts; the drawn one lies on the ground and rocks when
+-				// it fires. A stabilized gun takes that tilt along its own heading off, and the angle the barrel
+-				// is modelled at (BarrelArtPitch: a Crusader's mesh rises 4.4 degrees from its bone), so the
+-				// drawn barrel stands at the logic's pitch against level ground, down the line its shell flies.
+-				const W3DModelDrawModuleData* md = getW3DModelDrawModuleData();
+-				if (md->m_stabilizedTurretPitch && m_renderObject && obj)
+-				{
+-					Vector3 heading(cosf(turretAngle), sinf(turretAngle), 0.0f);
+-					Vector3 drawn = m_renderObject->Get_Transform().Rotate_Vector(heading);
+-					Vector3 logic = obj->getTransformMatrix()->Rotate_Vector(heading);
+-					turretPitch -= atan2f(drawn.Z, sqrtf(drawn.X * drawn.X + drawn.Y * drawn.Y))
+-						- atan2f(logic.Z, sqrtf(logic.X * logic.X + logic.Y * logic.Y));
+-					turretPitch -= md->m_barrelArtPitch;
+-				}
+-				m_drawnTurretPitch[tslot] = turretPitch;
+-				Matrix3D turretPitchXfrm(1);
+-				turretPitchXfrm.Rotate_Y(-turretPitch);
+-				if (m_renderObject)
+-				{
+-					m_renderObject->Capture_Bone( tur.m_turretPitchBone );
+-					m_renderObject->Control_Bone( tur.m_turretPitchBone, turretPitchXfrm );	
+-				}
+-			}
++	// do turret pitch, if any.  The pitch the fork's data gave a stabilized gun is the logic's aim:
++	// under Classic Graphics the barrel stays as modelled, as EA's tanks had it
++	if (tur.m_turretPitchBone != 0 && !(TheGlobalData->m_classicGraphics && getW3DModelDrawModuleData()->m_stabilizedTurretPitch))
++	{
++		// The logic aims from a hull that never tilts; the drawn one lies on the ground and rocks when
++		// it fires. A stabilized gun takes that tilt along its own heading off, and the angle the barrel
++		// is modelled at (BarrelArtPitch: a Crusader's mesh rises 4.4 degrees from its bone), so the
++		// drawn barrel stands at the logic's pitch against level ground, down the line its shell flies.
++		// The drawn hull is the one the render object holds now: the logic hull in
++		// handleClientTurretPositioning, the blended hull when the smooth-motion apply poses
++		// the bones -- the same correction either way, against the hull actually drawn.
++		const W3DModelDrawModuleData* md = getW3DModelDrawModuleData();
++		const Object *obj = getDrawable()->getObject();
++		if (md->m_stabilizedTurretPitch && m_renderObject && obj)
++		{
++			Vector3 heading(cosf(turretAngle), sinf(turretAngle), 0.0f);
++			Vector3 drawn = m_renderObject->Get_Transform().Rotate_Vector(heading);
++			Vector3 logic = obj->getTransformMatrix()->Rotate_Vector(heading);
++			turretPitch -= atan2f(drawn.Z, sqrtf(drawn.X * drawn.X + drawn.Y * drawn.Y))
++				- atan2f(logic.Z, sqrtf(logic.X * logic.X + logic.Y * logic.Y));
++			turretPitch -= md->m_barrelArtPitch;
+ 		}
++		m_drawnTurretPitch[tslot] = turretPitch;
++		Matrix3D turretPitchXfrm(1);
++		turretPitchXfrm.Rotate_Y(-turretPitch);
++		if (m_renderObject)
++		{
++			m_renderObject->Capture_Bone( tur.m_turretPitchBone );
++			m_renderObject->Control_Bone( tur.m_turretPitchBone, turretPitchXfrm );
++		}
++	}
++}
++
++void W3DModelDraw::handleClientTurretPositioning()
++{
++	for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++	{
++		Real turretAngle = 0;
++		Real turretPitch = 0;
++		if (readTurretLogic(tslot, turretAngle, turretPitch))
++			applyTurretBones(tslot, turretAngle, turretPitch);
+ 	} // next tslot
+ }
+ 
+@@ -4666,6 +4684,32 @@ void W3DModelDraw::smoothMotionCapture(UnsignedInt clientFrame, Bool marked)
+ 		return;
+ 	m_smoothMotion.capture(m_renderObject->Get_Transform(), m_renderObject, m_renderObject->Is_Hidden() != 0, clientFrame,
+ 		marked != FALSE);
++	// The turrets' aims ride the same capture (1.31.4): last tick's aim becomes the blend's
++	// start, this tick's its end, with the bone indices each was read under.  A turret the
++	// logic aims in steps between ticks would otherwise step at 30 Hz under a hull gliding
++	// at the display rate -- in native pictures as much as generated ones.
++	for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++	{
++		m_smoothTurretPrevAngle[tslot] = m_smoothTurretCurAngle[tslot];
++		m_smoothTurretPrevPitch[tslot] = m_smoothTurretCurPitch[tslot];
++		if (m_curState && (m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
++		{
++			m_smoothTurretPrevAngleBone[tslot] = m_curState->m_turrets[tslot].m_turretAngleBone;
++			m_smoothTurretPrevPitchBone[tslot] = m_curState->m_turrets[tslot].m_turretPitchBone;
++		}
++		Real angle = 0;
++		Real pitch = 0;
++		const Bool have = readTurretLogic(tslot, angle, pitch);
++		// The blend needs two captures: the first only seeds the current aim,
++		// or a fresh turret would sweep in from zero.
++		m_smoothTurretPrevValid[tslot] = have && m_smoothTurretHaveCur[tslot];
++		m_smoothTurretHaveCur[tslot] = have;
++		if (have)
++		{
++			m_smoothTurretCurAngle[tslot] = angle;
++			m_smoothTurretCurPitch[tslot] = pitch;
++		}
++	}
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+@@ -4675,10 +4719,35 @@ void W3DModelDraw::smoothMotionApply(Real alpha)
+ {
+ 	if (m_renderObject == NULL || m_smoothMotion.Model != m_renderObject || m_smoothMotion.Snap != SMOOTH_BLENDED)
+ 		return;
+-	// an unmoved model already holds its one transform: shown as blended, nothing set
++	// an unmoved model already holds its one transform: shown as blended, nothing set -- but
++	// its turrets may still be tracking, and those blend against the hull it holds
+ 	if (m_smoothMotion.Still)
+ 	{
+ 		m_smoothMotion.Applied = true;
++		if (alpha < 1.0f)
++		{
++			for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++			{
++				if (!m_smoothTurretPrevValid[tslot] || !m_curState
++					|| !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
++					continue;
++				const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
++				if (tur.m_turretAngleBone != m_smoothTurretPrevAngleBone[tslot]
++					|| tur.m_turretPitchBone != m_smoothTurretPrevPitchBone[tslot])
++				{
++					applyTurretBones(tslot, m_smoothTurretCurAngle[tslot], m_smoothTurretCurPitch[tslot]);
++					continue;
++				}
++				Real angle = m_smoothTurretCurAngle[tslot];
++				const Real turn = angle - m_smoothTurretPrevAngle[tslot];
++				const Real shortest = atan2f(sinf(turn), cosf(turn));
++				if (fabsf(shortest) <= 1.5707963f)
++					angle = m_smoothTurretPrevAngle[tslot] + shortest * alpha;
++				const Real pitch = m_smoothTurretPrevPitch[tslot]
++					+ (m_smoothTurretCurPitch[tslot] - m_smoothTurretPrevPitch[tslot]) * alpha;
++				applyTurretBones(tslot, angle, pitch);
++			}
++		}
+ 		return;
+ 	}
+ 	// a whole tick on (a paused game, a pass that fell behind) is the current transform, which it holds
+@@ -4689,6 +4758,52 @@ void W3DModelDraw::smoothMotionApply(Real alpha)
+ 	SmoothMotion_Pose(m_smoothMotion.Prev, m_smoothMotion.Cur, m_smoothMotion.Parts, alpha, shown);
+ 	m_renderObject->Set_Transform(shown);
+ 	m_smoothMotion.Applied = true;
++
++	// The turrets between their ticks (1.31.4): the aim mixes the short way round, and a
++	// swing too wide for one tick's tracking (a target switch) snaps to current instead of
++	// sweeping through the hull.  The stabilized correction inside applyTurretBones reads
++	// the hull just set, so the barrel holds its aim against the blended hull.
++	for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++	{
++		if (!m_smoothTurretPrevValid[tslot] || !m_curState
++			|| !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
++			continue;
++		const ModelConditionInfo::TurretInfo& tur = m_curState->m_turrets[tslot];
++		if (tur.m_turretAngleBone != m_smoothTurretPrevAngleBone[tslot]
++			|| tur.m_turretPitchBone != m_smoothTurretPrevPitchBone[tslot])
++		{
++			applyTurretBones(tslot, m_smoothTurretCurAngle[tslot], m_smoothTurretCurPitch[tslot]);
++			continue;
++		}
++		Real angle = m_smoothTurretCurAngle[tslot];
++		const Real turn = angle - m_smoothTurretPrevAngle[tslot];
++		const Real shortest = atan2f(sinf(turn), cosf(turn));
++		if (fabsf(shortest) <= 1.5707963f)
++			angle = m_smoothTurretPrevAngle[tslot] + shortest * alpha;
++		const Real pitch = m_smoothTurretPrevPitch[tslot]
++			+ (m_smoothTurretCurPitch[tslot] - m_smoothTurretPrevPitch[tslot]) * alpha;
++		applyTurretBones(tslot, angle, pitch);
++	}
++
++	// Frame generation (1.31.4): the rigid step to this picture's generated twin, for the
++	// replay variant to rewrite recorded draws with.  Only the root moves rigidly; bones
++	// re-pose on the re-recorded variant and hold still on the replayed one.
++	if (TheSmoothMotionGenDelta > 0.0f && alpha + TheSmoothMotionGenDelta < 1.0f)
++	{
++		Matrix3D genPose;
++		SmoothMotion_Pose(m_smoothMotion.Prev, m_smoothMotion.Cur, m_smoothMotion.Parts,
++			alpha + TheSmoothMotionGenDelta, genPose);
++		Matrix3D inverseShown;
++		shown.Get_Inverse(inverseShown);
++		Matrix3D step;
++		Matrix3D::Multiply(genPose, inverseShown, &step);
++		Matrix4x4 step4(step);
++		m_renderObject->Set_FrameGen_Delta(step4.Transpose(), true);
++	}
++	else
++	{
++		m_renderObject->Set_FrameGen_Delta(Matrix4x4(), false);
++	}
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+@@ -4699,8 +4814,26 @@ void W3DModelDraw::smoothMotionRestore()
+ 	if (!m_smoothMotion.Applied)
+ 		return;
+ 	m_smoothMotion.Applied = false;
++	if (m_renderObject != NULL && m_smoothMotion.Model == m_renderObject && m_smoothMotion.Still)
++	{
++		for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++		{
++			if (m_smoothTurretPrevValid[tslot])
++				applyTurretBones(tslot, m_smoothTurretCurAngle[tslot], m_smoothTurretCurPitch[tslot]);
++		}
++	}
+ 	if (m_renderObject != NULL && m_smoothMotion.Model == m_renderObject && !m_smoothMotion.Still)
++	{
+ 		m_renderObject->Set_Transform(m_smoothMotion.Cur);
++		// the turrets back to this tick's aim against the logic hull, and the generation
++		// step spent: picking and the logic read exactly what they did before the blend
++		for (int tslot = 0; tslot < MAX_TURRETS; ++tslot)
++		{
++			if (m_smoothTurretPrevValid[tslot])
++				applyTurretBones(tslot, m_smoothTurretCurAngle[tslot], m_smoothTurretCurPitch[tslot]);
++		}
++		m_renderObject->Set_FrameGen_Delta(Matrix4x4(), false);
++	}
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
+index 3f62b89..870e8af 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
+@@ -58,6 +58,7 @@
+ #include "Common/GlobalData.h"
+ #include "Common/DrawModule.h"
+ #include "W3DDevice/GameClient/W3DVolumetricShadow.h"
++#include "W3DDevice/GameClient/W3DSmoothMotion.h"	// frame generation: the generated picture's shadow reuse
+ #include "W3DDevice/GameClient/W3DShadow.h"
+ #include "W3DDevice/GameClient/SunShadowCasterCull.h"
+ #include "W3DDevice/GameClient/SunShadowStaticMerge.h"
+@@ -4344,6 +4345,32 @@ static void wholeMapSunBox( const Vector3 &toSun, Vector3 *focus, Real *halfWidt
+ 		more than one view.  SHADOW-MAP-PLAN.md phase 1. */
+ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+ {
++	// The frame-generation census (1.31.4): this pass's CPU, accumulated on every exit.
++	extern double TheShadowMapMSTotal;
++	struct ShadowCpuTimer
++	{
++		Int64 Start;
++		ShadowCpuTimer() : Start(Clock_Ticks()) {}
++		~ShadowCpuTimer()
++		{
++			const Int64 freq = Clock_Ticks_Per_Second();
++			if (freq > 0)
++				TheShadowMapMSTotal += (double)(Clock_Ticks() - Start) * 1000.0 / (double)freq;
++		}
++	} shadowCpuTimer;
++
++	// Frame generation (1.31.4): a generated picture reuses the full picture's map.  The
++	// map is world-space and was captured at the midpoint pose, so only the receiver
++	// matrices move to this picture's camera; the casters are not drawn again.  A backend
++	// that cannot re-aim its receivers falls through to a capture of its own.
++	if (TheSmoothMotionGenShadowReuse)
++	{
++#if defined(__linux__)
++		DX8Wrapper::Flush_Deferred_D3D9_State();
++#endif
++		if (SunShadow::RefreshReceivers(DX8Wrapper::_Get_D3D_Device()))
++			return;
++	}
+ #if defined(__linux__)
+ 	/* Full-tier relief (1.30.19): a 2048+ sun capture is a second scene render, and on a phone
+ 		it is the full tier's largest single pass.  Expensive captures therefore refresh every
+@@ -4372,7 +4399,13 @@ void W3DVolumetricShadowManager::renderShadowMap( CameraClass &sceneCamera )
+ 		if (expensive && s_lastCaptured && (s_captureCalls & 1) == 0)
+ 		{
+ 			++s_skips;
+-			return;	// sample last frame's map for one more frame
++			// Sample last frame's map for one more frame -- re-aimed at this frame's
++			// camera first (1.31.4), or the receivers' view check refuses the stale
++			// matrices and the frame falls back to the volumes, alternating shadow
++			// styles.  A backend that cannot re-aim captures instead.
++			DX8Wrapper::Flush_Deferred_D3D9_State();
++			if (SunShadow::RefreshReceivers(DX8Wrapper::_Get_D3D_Device()))
++				return;
+ 		}
+ 		++s_passes;
+ 		/* (1.30.24 instrument) The strong-GPU flicker verdict (S23 Ultra, 2026-11-26:
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 86b39b2..9e5e2c7 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2333,6 +2333,10 @@ extern UnsignedInt TheSceneDrawCalls;
+ //=============================================================================
+ bool TheSmoothMotionActive = false;
+ float TheSmoothMotionAlpha = 1.0f;
++bool TheSmoothMotionGenPlanned = false;
++float TheSmoothMotionShadowAlpha = 1.0f;
++float TheSmoothMotionGenDelta = 0.0f;
++bool TheSmoothMotionGenShadowReuse = false;
+ static UnsignedInt s_smoothPositionFrame = 0xFFFFFFFFu;
+ static UnsignedInt s_smoothModelFrame = 0xFFFFFFFFu;
+ static Bool s_smoothApplied = FALSE;
+@@ -2460,6 +2464,30 @@ static void smoothMotionBegin()
+ 	s_smoothPassTicks += Clock_Ticks() - passStart;
+ }
+ 
++// The mixing half of smoothMotionApply, at a named fraction: every model's pose between its
++// last two ticks, turrets included (W3DModelDraw::smoothMotionApply).  The shadow midpoint and
++// the generated picture pose through SmoothMotion_Apply_At below; the pass's own apply adds the
++// capture on a new tick and the stats.
++static void smoothMotionApplyAt(Real alpha)
++{
++	for (Drawable *draw = TheGameClient->firstDrawable(); draw != NULL; draw = draw->getNextDrawable())
++	{
++		DrawModule **modules = draw->getDrawModules();
++		if (modules == NULL)
++			continue;
++		for (DrawModule **dm = modules; *dm; ++dm)
++			(*dm)->smoothMotionApply(alpha);
++	}
++	s_smoothApplied = TRUE;
++}
++
++void SmoothMotion_Apply_At(float alpha)
++{
++	if (!TheSmoothMotionActive || s_smoothBehind)
++		return;
++	smoothMotionApplyAt(alpha);
++}
++
+ static void smoothMotionApply()
+ {
+ 	if (!TheSmoothMotionActive)
+@@ -3043,6 +3071,8 @@ AGAIN:
+ 	// picture fits before the next tick is due, it stays open and the loop draws the same state again
+ 	LogicThread::OverlapWindow overlapWindow;
+ 	Bool drawAgain = FALSE;
++	Bool genPlanned = FALSE;	// frame generation (1.31.4): this pass's picture gets a generated twin
++	Real genAlpha = 1.0f;		// the twin's fraction between the same two ticks
+ 	do {
+ 		Int64 pictureStart = Clock_Ticks();	// phase 4 weighs the next picture by this one, sync point left out
+ #ifdef DEBUG_LOGGING
+@@ -3076,6 +3106,9 @@ AGAIN:
+ 			//trying to refresh the visible terrain geometry.
+ 			if (drawAgain)
+ 			{
++				TheSmoothMotionGenPlanned = false;
++				TheSmoothMotionGenDelta = 0.0f;
++				Sdl_FrameGen_Arm_Capture(false);
+ 				// Phase 4: the last tick's state again, with only the scroll the input holds applied to the
+ 				// camera.  No view update, particle update or sync point, which read logic, and W3D's clock
+ 				// stands still, so nothing that steps on the frame time steps twice
+@@ -3091,6 +3124,39 @@ AGAIN:
+ 			else
+ 			{
+ 				smoothMotionBegin();
++				// Frame generation (1.31.4): beside the blend, plan this picture's generated
++				// twin -- the same tick pair one refresh later.  Only where the blend itself
++				// runs (a refused blend means the picture is already a tick behind, and a
++				// generated picture would extrapolate past the newest state), only in a
++				// match, and only while the twin still lands inside the tick pair.  The
++				// shadow midpoint and the per-model generation step are published here,
++				// before the models pose; the device starts capturing draw data for the
++				// replay variant.  Any of these failing leaves an ordinary picture.
++				genPlanned = FALSE;
++				TheSmoothMotionGenPlanned = false;
++				TheSmoothMotionGenDelta = 0.0f;
++				if (Sdl_FrameGen_Enabled() && TheSmoothMotionActive && !s_smoothBehind
++					&& !loopForCameraMovement && !GameEngine_videoBlends() && rendersThisPass()
++					&& TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()
++					&& !TheGameLogic->isGamePaused() && !TheGameLogic->isLoadingMap()
++					&& !TheGlobalData->m_loadScreenRender && !TheGlobalData->m_breakTheMovie
++					&& !TheGlobalData->m_disableRender)
++				{
++					const Real tickMs = GameEngine_logicTickMilliseconds();
++					if (tickMs > 0.0f)
++					{
++						const Real delta = (1000.0f / (Real)getRefreshRateHz()) / tickMs;
++						genAlpha = TheSmoothMotionAlpha + delta;
++						if (genAlpha < 1.0f)
++						{
++							genPlanned = TRUE;
++							TheSmoothMotionGenPlanned = true;
++							TheSmoothMotionShadowAlpha = TheSmoothMotionAlpha + delta * 0.5f;
++							TheSmoothMotionGenDelta = delta;
++						}
++					}
++				}
++				Sdl_FrameGen_Arm_Capture(genPlanned != FALSE);
+ //				if(TheGlobalData->m_loadScreenRender != TRUE)
+ 					updateViews();
+ #ifdef DEBUG_LOGGING
+@@ -3449,6 +3515,136 @@ AGAIN:
+ 			continue;
+ 		}
+ 
++		// Frame generation (1.31.4): the generated twin, inside this same pass so no tick
++		// can land between the two pictures and the present pacing puts it on the next
++		// refresh.  It writes nothing the logic reads -- render-object poses (put back by
++		// smoothMotionRestore below, as the full picture's are), the camera, W3D's clock,
++		// and device state -- so the logic CRC stream is the same with generation on or
++		// off.  Every failure inside falls back to a fuller picture, never to no picture:
++		// a refused replay re-records, and a refused Begin_Render simply leaves the full
++		// picture standing.
++		if (genPlanned && rendersThisPass() && DX8Wrapper::_Get_D3D_Device()
++			&& (DX8Wrapper::_Get_D3D_Device()->TestCooperativeLevel()) == D3D_OK)
++		{
++			const Real savedAlpha = TheSmoothMotionAlpha;
++			TheSmoothMotionAlpha = genAlpha;
++			// W3D's clock one refresh on, at the game's own rate, so bones and flipbooks
++			// pose for this picture instead of stepping at the full picture's rate.  The
++			// step is this picture's alone: syncTime itself advances by the wall clock
++			// at the next full pass, and adding it here too would run every animation
++			// half again as fast.
++			UnsignedInt genSyncTime = syncTime;
++			{
++				static Real genSyncRemainder = 0.0f;
++				genSyncRemainder += (1000.0f / (Real)getRefreshRateHz())
++					* ((Real)GAME_SPEED_PERCENT / 100.0f) * GameEngine_missionTimeRate();
++				const UnsignedInt genStepMs = (UnsignedInt)genSyncRemainder;
++				genSyncRemainder -= (Real)genStepMs;
++				genSyncTime += genStepMs;
++			}
++			WW3D::Sync( genSyncTime );
++			now = Clock_Milliseconds();		// the letterbox's fade runs on it
++			TheLookAtTranslator->scrollView();
++			primaryW3DView->updateCameraBesideTick();
++			// health bars and mobs at this picture's positions, as the sync point took them
++			// for the full one
++			Drawable_takeMobsForRender( TRUE, genAlpha );
++			for( View *view = TheDisplay->getFirstView(); view; view = TheDisplay->getNextView( view ) )
++				static_cast<W3DView *>( view )->recordPostDraw();
++			SmoothMotion_Apply_At(genAlpha);
++			if (primaryW3DView && primaryW3DView->get3DCamera())
++				W3DModelDraw::lightHeadlights(primaryW3DView->get3DCamera()->Get_Position());
++			Sdl_FrameGen_Set_Next_Present_Gen(true);
++			if (WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
++			{
++				W3DShaderManager::beginMainPostScene();
++				// Either variant's post is the bring-down alone: the chain ran on
++				// the full picture a refresh ago.
++				Sdl_FrameGen_Set_Gamma_Only(true);
++				Bool replayed = FALSE;
++				if (Sdl_FrameGen_Replay_Available())
++				{
++					// The replay variant: the full picture's recorded scene, its worlds
++					// stepped to this picture's poses and camera.  The post draw and the
++					// 2D scene are this picture's own, recorded above.
++					primaryW3DView->applyCameraForFrameGen();
++					Matrix4x4 genView, genProjection;
++					DX8Wrapper::Get_Transform( D3DTS_VIEW, genView );
++					DX8Wrapper::Get_Transform( D3DTS_PROJECTION, genProjection );
++					const Matrix4x4 deviceView = genView.Transpose();
++					const Matrix4x4 deviceProjection = genProjection.Transpose();
++					replayed = Sdl_FrameGen_Replay_Scene( (const float *)&deviceView,
++						(const float *)&deviceProjection ) ? TRUE : FALSE;
++					if (replayed)
++					{
++						primaryW3DView->replayPostDrawForFrameGen();
++						RenderPost::FinishFrame();
++					}
++				}
++				if (!replayed)
++				{
++					// The re-recorded variant: the scene again at this picture's poses,
++					// the full picture's sun map reused, the post chain at its
++					// bring-down only.
++					TheSmoothMotionGenShadowReuse = true;
++					drawViews();
++					RenderPost::FinishFrame();
++					TheSmoothMotionGenShadowReuse = false;
++				}
++				// the interface, fresh at this refresh, as the full picture drew it
++				TheInGameUI->DRAW();
++				if( m_videoStream && m_videoBuffer )
++				{
++					drawVideoBuffer( m_videoBuffer, 0, 0, getWidth(), getHeight() );
++				}
++				if( TheMouse )
++					TheMouse->DRAW();
++				if( m_copyrightDisplayString )
++				{
++					Int x, y, dX, dY;
++					m_copyrightDisplayString->getSize(&dX, &dY);
++					x = (getWidth() / 2) - (dX /2);
++					y = getHeight()  - dY - 20 ;
++					m_copyrightDisplayString->draw(x, y, GameMakeColor(0,0,0,255), GameMakeColor(0,0,0,0),0,0);
++				}
++				renderLetterBox(now);
++				if( m_cinematicText != AsciiString::TheEmptyString && m_cinematicTextFrames != 0)
++				{
++					DisplayString *displayString = TheDisplayStringManager->newDisplayString();
++					displayString->setWordWrap( getWidth() - 20 );
++					displayString->setWordWrapCentered( TRUE );
++					UnicodeString text;
++					text.translate( m_cinematicText );
++					displayString->setText( text );
++					displayString->setFont( m_cinematicFont );
++					Int height = getHeight() * .9;
++					Int width;
++					if( displayString->getWidth() > getWidth() )
++						width = 20;
++					else
++						width = ( getWidth() - displayString->getWidth() ) / 2;
++					displayString->draw( width, height, GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 0 ) );
++					// not counted: a generated picture is not a picture the text was timed for
++				}
++				if ( m_debugDisplayCallback )
++				{
++					drawCurrentDebugDisplay();
++				}
++				if( TheGameConsole )
++					TheGameConsole->render();
++				WW3D::End_Render(!TheObserverCamera.isDrawingSecond());
++				GameEngine_noteExtraPicture();
++				if (s_pacingNoted)
++					notePacing(s_pacingFrame);
++			}
++			Sdl_FrameGen_Set_Gamma_Only(false);
++			Sdl_FrameGen_Set_Next_Present_Gen(false);
++			TheSmoothMotionAlpha = savedAlpha;
++			TheSmoothMotionGenPlanned = false;
++			TheSmoothMotionGenDelta = 0.0f;
++			Sdl_FrameGen_Arm_Capture(false);
++		}
++
+ 		if (TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript() || TheGameLogic->isGamePaused())
+ 		{
+ 			freezeTime = false; // We're frozen for debug or for pause, and need to continue out of the loop.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+index 9d17779..53d6bf6 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+@@ -58,6 +58,7 @@
+ #include "GameClient/View.h"
+ #include "W3DDevice/GameClient/HeightMap.h"
+ #include "W3DDevice/GameClient/W3DScene.h"
++#include "W3DDevice/GameClient/W3DSmoothMotion.h"	// frame generation: the shadow midpoint pose
+ #include "W3DDevice/GameClient/W3DWater.h"
+ #include "W3DDevice/GameClient/W3DInGameUI.h"
+ #include "W3DDevice/GameClient/W3DDynamicLight.h"
+@@ -1671,7 +1672,14 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
+ 		!ShaderClass::Is_Backface_Culling_Inverted() &&
+ 		Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+ 	{
++		// Frame generation (1.31.4): the sun map is captured at the midpoint between this
++		// picture and its generated twin, so neither picture's shadows lag a whole refresh
++		// behind its models.  The casters pose there for the capture and back for the scene.
++		if (TheSmoothMotionGenPlanned)
++			SmoothMotion_Apply_At(TheSmoothMotionShadowAlpha);
+ 		TheW3DVolumetricShadowManager->renderShadowMap(rinfo.Camera);
++		if (TheSmoothMotionGenPlanned)
++			SmoothMotion_Apply_At(TheSmoothMotionAlpha);
+ 		// Before the frame for the same reason: it has to lie under all of it.  The pass above has just
+ 		// handed the backend the camera it needs.
+ 		if (TheGlobalData->m_atmosphere)
+@@ -1695,6 +1703,12 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
+ 		parkSpentDynamicLights();
+ 
+ 	RefRenderObjListIterator it(&UpdateList);
++	// The frame-generation census (1.31.4): what re-posing every skeleton costs, the walk
++	// below -- a generated picture pays it again on the re-recorded variant, so the census
++	// names it beside the shadow and record shares.
++	extern Real TheBoneReposeMS;
++	extern double TheBoneReposeMSTotal;
++	const Int64 tBoneStart = Clock_Ticks();
+ 	// allow all objects in the update list to do their "every frame" processing
+ 	for (it.First(); !it.Is_Done(); it.Next()) {
+ 		RenderObjClass * robj = it.Peek_Obj();
+@@ -1709,6 +1723,15 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
+ 		}
+ 	}
+ 
++	{
++		const Int64 freq = Clock_Ticks_Per_Second();
++		if (freq >= 1)
++		{
++			TheBoneReposeMS = (Real)((double)(Clock_Ticks() - tBoneStart) * 1000.0 / (double)freq);
++			TheBoneReposeMSTotal += (double)TheBoneReposeMS;
++		}
++	}
++
+ 	RenderLighting::SetHemiAmbient(TheGlobalData->m_hemiAmbient && !TheGlobalData->m_classicGraphics);
+ 
+ 	// After the lights' fade has stepped and before the terrain and the models are lit.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
+index a3324e9..399324a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
+@@ -2570,6 +2570,25 @@ void W3DView::recordPostDraw( void )
+ #endif
+ }
+ 
++//-------------------------------------------------------------------------------------------------
++/** Frame generation (1.31.4): the generated picture's camera on the device, without the
++	* scene traversal draw() would do -- updateCameraBesideTick has already aimed it (the
++	* camera lock reads the generated picture's alpha), this only applies it. */
++void W3DView::applyCameraForFrameGen( void )
++{
++	m_3DCamera->Apply();
++}
++
++//-------------------------------------------------------------------------------------------------
++/** Frame generation (1.31.4): draw()'s tail after the world, for a world the device
++	* replayed: the post draw recordPostDraw took under this picture's camera (no shift --
++	* the anchor is this camera's ground), then the 2D scene. */
++void W3DView::replayPostDrawForFrameGen( void )
++{
++	TheDisplay->replayShifted( m_postDraw, 0, 0 );
++	W3DDisplay::m_2DScene->doRender( m_2DCamera );
++}
++
+ /* LOGIC-THREAD.md phase 3, step 3b: the locked drawable is left out of a filtered scene and drawn alone
+ 	 over it by hiding its render objects.  It used to go through Drawable::setDrawableHidden, which writes
+ 	 a field the tick writes beside the render and deselected the unit for the frame; shown again, the
+@@ -2936,6 +2955,10 @@ void W3DView::draw( void )
+ 	// the ground under the camera.  ponytail: one shift for the whole screen, so on a scroll a bar
+ 	// near the camera or far from it is off by the perspective difference for one picture, and a
+ 	// rotation or zoom keeps the sync point's layout; recording world anchors per entry fixes both
++	// Frame generation (1.31.4): the world ends here.  What the device recorded up to
++	// this line is the replayable scene; the post draw and the 2D scene below are
++	// re-taken for a generated picture instead of replayed.
++	Sdl_FrameGen_Mark_Scene_End();
+ 	const ICoord2D shift = overlayShift();
+ 	TheDisplay->replayShifted( m_postDraw, shift.x, shift.y );
+ 
+diff --git a/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h b/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
+index 4b0503c..82f4ec6 100644
+--- a/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
++++ b/GeneralsMD/Code/Libraries/Include/Platform/SunShadow.h
+@@ -49,6 +49,12 @@ void SetSmokeGlow(IDirect3DDevice9 *device, bool glow);
+ // True only when the backend can receive this completed capture.
+ bool Parameters(IDirect3DDevice9 *device, float bias, float strength, float widest,
+     float narrowest, float texelsPerGap, float unitsPerDepth, float skyFill);
++// Re-aim the last completed capture at the view the device holds now, without
++// capturing again: the map and its sun matrix are world-space, so only the
++// receiver matrices move.  Frame generation's generated picture and the
++// half-rate skip both sample the previous map through this.  False when no
++// completed capture can be revived, and the caller captures as usual.
++bool RefreshReceivers(IDirect3DDevice9 *device);
+ // Whether the current draw's coordinates match the captured scene.
+ bool ReceivesView(IDirect3DDevice9 *device);
+ // Scene ownership survives temporary camera-space draw state, but never another view.
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
+index d72ccfa..b0ec972 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.cpp
+@@ -1674,6 +1674,23 @@ bool Parameters(IDirect3DDevice9 *, float bias, float strength, float widest, fl
+     receiving = true;
+     return true;
+ }
++// Direct3D 11's receiver matrices are recomputed only by Parameters, with the
++// filter numbers this stub does not keep; refusing sends the caller back to a
++// fresh capture, which is correct on that backend, just not cheaper.
++bool RefreshReceivers(IDirect3DDevice9 *) { return false; }
++}  // namespace SunShadow
++
++// Frame generation (1.31.4) is an SDL-backend feature: on this backend the
++// switch answers off and every picture is a full one.
++bool Sdl_FrameGen_Enabled() { return false; }
++void Sdl_FrameGen_Arm_Capture(bool) {}
++void Sdl_FrameGen_Mark_Scene_End() {}
++bool Sdl_FrameGen_Replay_Available() { return false; }
++bool Sdl_FrameGen_Replay_Scene(const float[16], const float[16]) { return false; }
++void Sdl_FrameGen_Set_Gamma_Only(bool) {}
++void Sdl_FrameGen_Set_Next_Present_Gen(bool) {}
++
++namespace SunShadow {
+ bool ReceivesView(IDirect3DDevice9 *) { return receiving && Direct3D11_Is_Active(); }
+ bool OwnsSceneShadows(IDirect3DDevice9 *d) { return ReceivesView(d); }
+ bool EnterScene(IDirect3DDevice9 *,bool eligible) { return eligible; }
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 6c07299..c961fd7 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -394,6 +394,26 @@ void Sdl_Governor_Scale_Applied();
+ void Sdl_Set_Governor_Render_Scale(float scale);
+ void Sdl_Set_Governor_Particle_Cap(int cap);
+ 
++// Frame generation (1.31.4): the governor's STEP_FRAMEGEN shows a generated
++// picture between full ones -- the same tick pair one refresh later, the sun
++// map reused, the post chain reduced to its bring-down.  W3DDisplay plans it
++// beside the smooth-motion blend and drives the device through these: the
++// enable (governor state, ZH_FRAMEGEN forcing or refusing, gx-noframegen.flag
++// refusing), the per-draw capture the replay variant rewrites from, the
++// scene-end mark that bounds the replayable scene, the replay itself, the
++// gamma-only post for a re-recorded generated picture, and the present kind
++// the bench window pairs on.  Every one is a no-op without the SDL device.
++bool Sdl_FrameGen_Enabled();
++void Sdl_FrameGen_Arm_Capture(bool armed);
++void Sdl_FrameGen_Mark_Scene_End();
++bool Sdl_FrameGen_Replay_Available();
++bool Sdl_FrameGen_Replay_Scene(const float view[16], const float projection[16]);
++// The generation step of the draw being recorded (dx8wrapper.cpp): the rigid step
++// from the pose this picture shows to the generated pose, in device form.
++bool Sdl_FrameGen_Current_Delta(float delta[16]);
++void Sdl_FrameGen_Set_Gamma_Only(bool gamma_only);
++void Sdl_FrameGen_Set_Next_Present_Gen(bool gen);
++
+ // The window's safe area (display cutout and gesture insets) as fractions of
+ // the window, per edge; zeros when the platform reports none. GXUiScale keeps
+ // grown content out of it.
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+index 43ebf5d..83df447 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+@@ -200,6 +200,15 @@ float DX8Wrapper::_Depth_Buffer_Epsilon(D3DFORMAT depth_stencil_format)
+ 	}
+ }
+ 
++bool Sdl_FrameGen_Current_Delta(float delta[16])
++{
++	Matrix4x4 step;
++	if (!DX8Wrapper::Get_FrameGen_Delta(step))
++		return false;
++	memcpy(delta, &step, 16 * sizeof(float));
++	return true;
++}
++
+ void DX8Wrapper::_Set_DX8_Render_Target(IDirect3DSurface9 * render_target, IDirect3DSurface9 * depth_buffer)
+ {
+ 	DX8CALL(SetRenderTarget(PRIMARY_RENDER_TARGET,render_target));
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.h
+index 569310a..469829f 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.h
+@@ -217,6 +217,11 @@ struct RenderStateStruct
+   //unsigned lightsHash;
+ 	Matrix4x4 world;
+ 	Matrix4x4 view;
++	// Frame generation (1.31.4): the drawn object's shown-to-generated rigid step, carried with
++	// the world it belongs to so a sorted draw replays with its own delta.  Invalid for anything
++	// the smooth-motion apply did not pose for a generated picture.
++	Matrix4x4 frameGenDelta;
++	bool frameGenDeltaValid = false;
+ 	unsigned vertex_buffer_types[MAX_VERTEX_STREAMS];
+ 	unsigned index_buffer_type;
+ 	unsigned short vba_offset;
+@@ -508,6 +513,8 @@ public:
+ 	static void Set_Projection_Transform_With_Z_Bias(const Matrix4x4& matrix,float znear, float zfar);	// pointer to 16 matrices
+ 
+ 	static void Set_Transform(D3DTRANSFORMSTATETYPE transform,const Matrix4x4& m);
++	static void Set_FrameGen_Delta(const Matrix4x4& delta, bool valid);
++	static bool Get_FrameGen_Delta(Matrix4x4& delta);
+ 	static void Set_Transform(D3DTRANSFORMSTATETYPE transform,const Matrix3D& m);
+ 	static void Get_Transform(D3DTRANSFORMSTATETYPE transform, Matrix4x4& m);
+ 	static void	Set_World_Identity();
+@@ -1622,6 +1629,18 @@ WWINLINE void DX8Wrapper::Set_DX8_ZBias(int zbias)
+ 	}
+ }
+ 
++WWINLINE void DX8Wrapper::Set_FrameGen_Delta(const Matrix4x4& delta, bool valid)
++{
++	render_state.frameGenDelta=delta;
++	render_state.frameGenDeltaValid=valid;
++}
++
++WWINLINE bool DX8Wrapper::Get_FrameGen_Delta(Matrix4x4& delta)
++{
++	if (render_state.frameGenDeltaValid) delta=render_state.frameGenDelta;
++	return render_state.frameGenDeltaValid;
++}
++
+ WWINLINE void DX8Wrapper::Set_Transform(D3DTRANSFORMSTATETYPE transform,const Matrix4x4& m)
+ {
+ 	switch ((int)transform) {
+@@ -1883,6 +1902,8 @@ WWINLINE RenderStateStruct& RenderStateStruct::operator= (const RenderStateStruc
+ 	shader=src.shader;
+ 	world=src.world;
+ 	view=src.view;
++	frameGenDelta=src.frameGenDelta;
++	frameGenDeltaValid=src.frameGenDeltaValid;
+ 	for (i=0;i<MAX_VERTEX_STREAMS;++i) {
+ 		vertex_buffer_types[i]=src.vertex_buffer_types[i];
+ 	}
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/hlod.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/hlod.cpp
+index 22fd421..54c273d 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/hlod.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/hlod.cpp
+@@ -128,6 +128,7 @@
+ 
+ 
+ #include "hlod.h"
++#include "dx8wrapper.h"	// frame generation: the delta hand-down in Render
+ #include "assetmgr.h"
+ #include "hmdldef.H"
+ #include "w3derr.h"
+@@ -2154,6 +2155,16 @@ void HLodClass::Render(RenderInfoClass & rinfo)
+ 		return;
+ 	}
+ 
++	// Frame generation (1.31.4): every sub-object drawn below belongs to this model's rigid
++	// step; hand it to the device state for the length of the render and put back what was
++	// there, so a nested model keeps its own.
++	Matrix4x4 savedDelta;
++	const bool savedDeltaValid = DX8Wrapper::Get_FrameGen_Delta(savedDelta);
++	Matrix4x4 ownDelta;
++	const bool ownDeltaValid = Get_FrameGen_Delta(ownDelta);
++	if (ownDeltaValid)
++		DX8Wrapper::Set_FrameGen_Delta(ownDelta, true);
++
+ 	Animatable3DObjClass::Render(rinfo);
+ 
+ 	for (i = 0; i < Lod[CurLod].Count(); i++) {
+@@ -2198,6 +2209,9 @@ void HLodClass::Render(RenderInfoClass & rinfo)
+ 			AdditionalModels[i].Model->Render(rinfo);
+ 		}
+ 	}
++
++	if (ownDeltaValid)
++		DX8Wrapper::Set_FrameGen_Delta(savedDelta, savedDeltaValid);
+ }
+ 
+ 
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
+index 8aa7940..ed1d972 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
+@@ -677,6 +677,26 @@ void MeshClass::Render(RenderInfoClass & rinfo)
+ 		return;
+ 	}
+ 
++	// Frame generation (1.31.4): a mesh drawn on its own (not under an HLod, which hands its
++	// delta down itself) presents its own rigid step for the draws below; the scope puts back
++	// whatever was there when this render returns, by whichever path.
++	struct FrameGenDeltaScope
++	{
++		Matrix4x4 Saved;
++		bool SavedValid;
++		bool Active;
++		explicit FrameGenDeltaScope(const MeshClass *mesh) : SavedValid(false), Active(false)
++		{
++			Matrix4x4 own;
++			if (mesh->Get_FrameGen_Delta(own)) {
++				SavedValid = DX8Wrapper::Get_FrameGen_Delta(Saved);
++				DX8Wrapper::Set_FrameGen_Delta(own, true);
++				Active = true;
++			}
++		}
++		~FrameGenDeltaScope() { if (Active) DX8Wrapper::Set_FrameGen_Delta(Saved, SavedValid); }
++	} frameGenDeltaScope(this);
++
+ 	/* A shadow pass draws matter, and a mesh that blends on its base pass without the artist's
+ 		 cast-shadow flag is light: a headlight's beam, a glow, a muzzle flash.  The stencil volumes
+ 		 have always left a blended mesh like that out (W3DShadowGeometry::initFromHLOD); the sun's
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/rendobj.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/rendobj.h
+index e054b0a..a4b63dd 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/rendobj.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/rendobj.h
+@@ -50,6 +50,7 @@
+ #include "always.h"
+ #include "refcount.h"
+ #include "sphere.h"
++#include "matrix4.h"
+ #include "coltype.h"
+ #include "aabox.h"
+ #include "persist.h"
+@@ -295,6 +296,13 @@ public:
+ #endif
+ 
+ 	virtual void 					Set_Transform(const Matrix3D &m);
++	// Frame generation (1.31.4): the rigid step from this object's shown pose to its generated
++	// picture's pose, in Direct3D row-vector form (gen world = shown world * delta), set by the
++	// smooth-motion apply when a generated picture is planned.  The replay variant rewrites a
++	// recorded draw's world with it; an object with no valid delta (unblended, snapped, static)
++	// replays at its shown pose, which for a static object is the same thing.
++	void Set_FrameGen_Delta(const Matrix4x4 &delta, bool valid) { FrameGenDelta = delta; FrameGenDeltaValid = valid; }
++	bool Get_FrameGen_Delta(Matrix4x4 &delta) const { if (FrameGenDeltaValid) delta = FrameGenDelta; return FrameGenDeltaValid; }
+ 	virtual void 					Set_Position(const Vector3 &v);
+ 	const Matrix3D &				Get_Transform(void) const;
+ 	const Matrix3D &				Get_Transform(bool& is_transform_identity) const;
+@@ -548,6 +556,8 @@ protected:
+ 
+ 	mutable unsigned long		Bits;
+ 	Matrix3D							Transform;
++	Matrix4x4						FrameGenDelta;
++	bool							FrameGenDeltaValid = false;
+  	float						ObjectScale;					//user applied scaling factor inside Transform matrix.
+ 	unsigned int				ObjectColor;					//user applied coloring to the asset/prototype used to make this robj. - For Generals -MW
+ 	mutable SphereClass			CachedBoundingSphere;
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
+index 9389eae..fc033a3 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
+@@ -528,6 +528,7 @@ static void Apply_Render_State(RenderStateStruct& render_state)
+ 	}
+ 
+ 	DX8Wrapper::_Set_DX8_Transform(D3DTS_WORLD,render_state.world);
++	DX8Wrapper::Set_FrameGen_Delta(render_state.frameGenDelta, render_state.frameGenDeltaValid);
+ 	DX8Wrapper::_Set_DX8_Transform(D3DTS_VIEW,render_state.view);
+ 
+ 
+diff --git a/GeneralsMD/Code/Tests/test_sdl_ao.cpp b/GeneralsMD/Code/Tests/test_sdl_ao.cpp
+index 9b231bd..9a31344 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_ao.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_ao.cpp
+@@ -1,4 +1,10 @@
+ // Explicit independent depth fixtures; this does not claim actual water/particle hook integration.
++// Selfcheck link stubs (1.31.4): the [prof] census in SdlPostProcess.cpp
++// reads the engine's shadow/bone totals (GameClient.cpp in the game build);
++// this target links the post library without the game-engine objects.
++double TheShadowMapMSTotal = 0.0;
++double TheBoneReposeMSTotal = 0.0;
++
+ #include "SdlPostProcess.h"
+ #include "SdlPostShader.h"
+ #include "SdlSceneCapture.h"
+diff --git a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+index 5069b89..30b3fa7 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+@@ -36,6 +36,10 @@
+ // definitions; the game build uses the real ones.
+ float TheBenchLogicTickMeanMS = 0.0f;
+ void Sdl_Set_Governor_Particle_Cap(int) {}
++// Frame generation (1.31.4): the census totals the governor and the [prof]
++// line read (GameClient.cpp in the game build).
++double TheShadowMapMSTotal = 0.0;
++double TheBoneReposeMSTotal = 0.0;
+ 
+ #include "SdlGpuFrame.h"
+ #include "SdlPresentMode.h"
+@@ -7136,10 +7140,16 @@ int main()
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		// Frame generation (1.31.4) is spent before resolution.
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_FRAMEGEN);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_FRAMEGEN);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_FRAMEGEN);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_FRAMEGEN);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_FRAMEGEN);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+ 		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+ 	}
+diff --git a/GeneralsMD/Code/Tests/test_sdl_post.cpp b/GeneralsMD/Code/Tests/test_sdl_post.cpp
+index 801b119..ce20fe0 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_post.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_post.cpp
+@@ -1,5 +1,11 @@
+ // The native post module through its public route, actual SDL shaders and readback.
+ // Default mode checks SDL retargeting/reflection without a GPU; --gpu checks pixels/lifetimes.
++// Selfcheck link stubs (1.31.4): the [prof] census in SdlPostProcess.cpp
++// reads the engine's shadow/bone totals (GameClient.cpp in the game build);
++// this target links the post library without the game-engine objects.
++double TheShadowMapMSTotal = 0.0;
++double TheBoneReposeMSTotal = 0.0;
++
+ #include "SdlPostProcess.h"
+ #include "SdlPostShader.h"
+ #include "sdl3shadercompile.h"

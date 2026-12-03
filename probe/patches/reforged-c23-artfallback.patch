@@ -1,0 +1,35 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DFileSystem.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DFileSystem.cpp
+index 61b3a14..0693aa8 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DFileSystem.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DFileSystem.cpp
+@@ -211,7 +211,29 @@ char const * GameFileClass::Set_Name( char const *filename )
+ 	// see if the file exists
+ 	m_fileExists = TheFileSystem->doesFileExist( m_filePath );
+ 
+-
++	// (1.31.4) Languages without a retail art set (arabic, turkish,
++	// ukrainian) found nothing under Data/<lang>/Art and fell back to
++	// the generic base-game art, so their shell and cameos looked
++	// plainer -- "classic" -- than english, which serves the ZH
++	// localized art from EnglishZH.big.  Serve those languages the
++	// english localized art before the generic lookup.  Retail
++	// languages (german, french, russian) keep their own sets --
++	// Germany's censored models must not be bypassed.
++	if( m_fileExists == FALSE && ( fileType == FILE_TYPE_W3D || isImageFileType(fileType) ) )
++	{
++		const AsciiString registryLanguage = GetRegistryLanguage();
++		if( registryLanguage.compareNoCase( "arabic" ) == 0
++			|| registryLanguage.compareNoCase( "turkish" ) == 0
++			|| registryLanguage.compareNoCase( "ukrainian" ) == 0 )
++		{
++			static const char *englishArtFormat = NULL;
++			englishArtFormat = ( fileType == FILE_TYPE_W3D )
++				? "Data/english/Art/W3D/" : "Data/english/Art/Textures/";
++			snprintf(m_filePath, ARRAY_SIZE(m_filePath), "%s", englishArtFormat);
++			strlcat( m_filePath, filename, ARRAY_SIZE(m_filePath) );
++			m_fileExists = TheFileSystem->doesFileExist( m_filePath );
++		}
++	}
+ 
+ 	// Now try the main lookup of hitting local files and big files
+ 	if( m_fileExists == FALSE )
