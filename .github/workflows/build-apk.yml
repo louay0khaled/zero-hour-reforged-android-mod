@@ -540,6 +540,13 @@ jobs:
           grep -q "gx-parallel.flag" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/ParallelLogic.cpp"
           grep -q "parallel_crc_check" "$SRC/GeneralsMD/Code/CMakeLists.txt"
           grep -q "test_parallel_logic" "$SRC/GeneralsMD/Code/Tests/test_gameengine.cpp"
+          # (1.31.4 c31, after run #113) the warm-up texture sweep needs the
+          # WW header chain + ww3d2 symbols on posixd3d9; run #113 died at
+          # dx8texman.h -> always.h because the target lacked the WW dirs.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c31-warmup-includes.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c31-warmup-includes.patch"
+          grep -q "WWLib.*WWDebug.*WWMath" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          grep -q "postprocess ww3d2" "$SRC/GeneralsMD/Code/CMakeLists.txt"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
