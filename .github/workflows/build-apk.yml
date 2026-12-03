@@ -1022,6 +1022,13 @@ jobs:
                 --target "${{ github.sha }}"
             fi
           else
+            # Stable mirrors the nightly pattern that publishes reliably:
+            # push the tag via git first, then create the release against
+            # the existing tag. Creating tag+release in one API call
+            # returned HTTP 403 on runs #99 and #102 while the nightly
+            # tag-first flow published fine on #103.
+            git -C reforged-overlay tag -f "$TAG" "${{ github.sha }}"
+            git -C reforged-overlay push -f origin "refs/tags/$TAG"
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "$APK" --clobber
               gh release edit "$TAG" \
