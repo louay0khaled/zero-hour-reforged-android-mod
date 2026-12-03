@@ -547,6 +547,14 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c31-warmup-includes.patch"
           grep -q "WWLib.*WWDebug.*WWMath" "$SRC/GeneralsMD/Code/CMakeLists.txt"
           grep -q "postprocess ww3d2" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          # (1.31.4 c32, after run #116) PosixDevice9.h includes WW3D2's
+          # dx11runtime.h, so the WW dirs must be PUBLIC on posixd3d9 or
+          # consumers (the frame selfcheck TU) cannot compile; the
+          # program-cache test follows c26's snapshot API.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c32-public-ww.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c32-public-ww.patch"
+          grep -q "WW3D2.*WWLib.*WWDebug.*WWMath" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          grep -q "Capture_Snapshot(snapshot)" "$SRC/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
