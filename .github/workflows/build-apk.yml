@@ -367,6 +367,42 @@ jobs:
           grep -q "Take_Draw_Stats" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h"
           grep -q "DrawStatsAccum" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
           grep -q "scene draws/frame" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp"
+          # c9 (pre-rotation): rotated present pass for SDL's Android
+          # preTransform fix -- the scene stays landscape offscreen and
+          # the final blit rotates, so SurfaceFlinger stops rotating
+          # every frame.  GX_PRESENT_ROTATE=0 rolls back without rebuild.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c9-prerotate.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c9-prerotate.patch"
+          grep -q "Present_Rotate_Mode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "GX_PRESENT_ROTATE" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          # c10 (1.31.3): the quality governor ticks in normal play (it
+          # only ran under ZH_GPU_TIMING before), its render-scale steps
+          # recompose live (75% then 50%), and the language names are
+          # built into the engine so no table prints MISSING for them.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c10-governor.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c10-governor.patch"
+          grep -q "Timing_Present_Always" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
+          grep -q "Sdl_Governor_Scale_Changed" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "STEP_RENDER_50" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h"
+          grep -q "GUI:Language6" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GameText.cpp"
+          # c11 (1.31.3 bar placement): scheme windows stay in loader
+          # space (the 1.30.23 GXUiScale mapping applied bar growth
+          # twice -- radar off-screen, star gone, money/power floating);
+          # HUD-area clamps and the GenPowers star-span clamp harden it.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c11-bar.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c11-bar.patch"
+          grep -q "Safety clamp: a bar window never leaves the HUD area" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBar.cpp"
+          grep -q "No GXUiScale mapping here" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp"
+          grep -q "star tab or the" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GXUiScale.cpp"
+          # c12 (1.31.3 draw path): batch limit 16384 (the 2048 cap cost
+          # 13,143 mid-frame flushes on the owner's phone), opaque draws
+          # stable-sorted by state with contiguous merging, and a
+          # texture-resolution memo.  ZH_GPU_SORT=0 rolls sorting back.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c12-draws.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c12-draws.patch"
+          grep -q "SortableOpaque" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp"
+          grep -q "BatchDrawLimit(16384)" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "MemoBase" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
@@ -599,6 +635,24 @@ jobs:
           # Reforged flip does not exist in this tree at all.
           ! grep -q "^SAGE_HIGH_FPS_SIM:BOOL=ON" build/${{ env.PRESET }}/CMakeCache.txt
           ! grep -q "REFORGED_60_STEPS" build/${{ env.PRESET }}/CMakeCache.txt
+
+      # (1.31.3) SDL presentation fixes, applied to the FetchContent SDL
+      # checkout configure just populated, before SDL3-shared compiles:
+      # preTransform=currentTransform on rotated Android surfaces (the
+      # compositor stops rotating every frame; c9 rotates our final
+      # blit), and FIFO_RELAXED when the surface exposes no MAILBOX
+      # (a late frame shows at once instead of quantizing 60 -> 30).
+      # Opt-outs: GX_SDL_PREROTATE=0, GX_FIFO_RELAXED=0.
+      - name: Patch SDL (pre-rotation + FIFO_RELAXED)
+        run: |
+          set -euo pipefail
+          SDL_SRC="build/${{ env.PRESET }}/_deps/sdl3-src"
+          [ -f "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c" ] || { echo "::error::SDL source not found at $SDL_SRC"; exit 1; }
+          git -C "$SDL_SRC" apply --check "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
+          git -C "$SDL_SRC" apply "$PWD/reforged-overlay/probe/patches/sdl-prerotation-fifo.patch"
+          grep -q "gxPreTransform" "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c"
+          grep -q "GX_FIFO_RELAXED" "$SDL_SRC/src/gpu/vulkan/SDL_gpu_vulkan.c"
+          echo "SDL presentation patch applied"
 
       # Speed round (2026-12-03): the host engines z_generals/g_generals
       # are NOT built anymore. GX_OMIT_HOST_ENGINES keeps them out of the
