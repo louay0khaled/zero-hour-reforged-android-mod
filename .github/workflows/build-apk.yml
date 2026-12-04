@@ -589,6 +589,17 @@ jobs:
           ! grep -q "(unsigned short)chunk->indices.size()" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp"
           ! grep -q "Get_Texture_Category()->Add_Render_Task" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp"
           ! grep -q "Get_Texture_Category()->Add_Render_Task" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
+          # c36 (1.31.8): the frame-1 heap-corruption abort's second source: the skin
+          # bind buffer was created with 65536 vertices, which the buffer's unsigned
+          # short count truncates to 0 -- a zero-byte allocation the bind-pose append
+          # then wrote past at the first skin registration. Cap at 65535, reject
+          # meshes past the buffer ceilings, and grow the material booking table.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c36-bindguard.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c36-bindguard.patch"
+          grep -q "DX8_FVF_SKIN, 65535" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
+          grep -q "f.vertices > 65535" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp"
+          ! grep -q "DX8_FVF_SKIN, 65536" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
+          ! grep -q "MAX_ADDED_TYPE_COUNT" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
