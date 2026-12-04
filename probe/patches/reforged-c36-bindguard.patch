@@ -1,0 +1,159 @@
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp
+@@ -952,14 +952,18 @@
+ 
+ bool DX8RigidFVFCategoryContainer::Check_If_Mesh_Fits(MeshModelClass* mmc)
+ {
+-	if (!vertex_buffer) return true;	// No VB created - mesh will fit as a new vb will be created when inserting
+ 	unsigned required_vertices=mmc->Get_Vertex_Count();
+-	unsigned available_vertices=vertex_buffer->Get_Vertex_Count()-used_vertices;
+ 	unsigned required_polygons=mmc->Get_Polygon_Count();
+ 	if (mmc->Get_Gap_Filler()) {
+ 		required_polygons+=mmc->Get_Gap_Filler()->Get_Polygon_Count();
+-	} 
++	}
+ 	unsigned required_indices=required_polygons*3*mmc->Get_Pass_Count();
++	// Buffer counts are unsigned shorts: a mesh past the ceiling can never
++	// be held, and sizing a buffer by its count would truncate the
++	// allocation under the writes that follow.
++	if (required_vertices>65535 || required_indices>65535) return false;
++	if (!vertex_buffer) return true;	// No VB created - mesh will fit as a new vb will be created when inserting
++	unsigned available_vertices=vertex_buffer->Get_Vertex_Count()-used_vertices;
+ 	unsigned available_indices=index_buffer->Get_Index_Count()-used_indices;
+ 	if (
+ 		required_vertices<=available_vertices &&
+@@ -1125,6 +1129,7 @@
+ 
+ 	Vertex_Split_Table split_table(mmc_);
+ 	int needed_vertices=split_table.Get_Vertex_Count();
++	if (needed_vertices>65535) return;	// past the unsigned-short buffer ceiling; stays unregistered
+ 
+ 	/*
+ 	** This FVFCategoryContainer doesn't have a vertex buffer yet so allocate one big
+@@ -1288,19 +1293,18 @@
+ 	}
+ }
+ 
+-const unsigned MAX_ADDED_TYPE_COUNT=64;
++// The booking grows with the mesh: a fixed table guarded only by an
++// assert wrote past its arrays on a mesh with more distinct
++// texture/material/shader combinations than the table held.
+ struct Textures_Material_And_Shader_Booking_Struct
+ {
+-	TextureClass* added_textures[MeshMatDescClass::MAX_TEX_STAGES][MAX_ADDED_TYPE_COUNT];
+-	VertexMaterialClass* added_materials[MAX_ADDED_TYPE_COUNT];
+-	ShaderClass added_shaders[MAX_ADDED_TYPE_COUNT];
+-	unsigned added_type_count;
+-
+-	Textures_Material_And_Shader_Booking_Struct() : added_type_count(0) {}
++	std::vector<TextureClass*> added_textures[MeshMatDescClass::MAX_TEX_STAGES];
++	std::vector<VertexMaterialClass*> added_materials;
++	std::vector<ShaderClass> added_shaders;
+ 
+ 	bool Add_Textures_Material_And_Shader(TextureClass** texs, VertexMaterialClass* mat, ShaderClass shd)
+ 	{
+-		for (unsigned a=0;a<added_type_count;++a) {
++		for (size_t a=0;a<added_materials.size();++a) {
+ 			// Compare textures
+ 			bool all_textures_same = true;
+ 			for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
+@@ -1310,13 +1314,11 @@
+ 				return false;
+ 			}
+ 		}
+-		WWASSERT(added_type_count<MAX_ADDED_TYPE_COUNT);
+ 		for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
+-			added_textures[stage][added_type_count]=texs[stage];
++			added_textures[stage].push_back(texs[stage]);
+ 		}
+-		added_materials[added_type_count]=mat;
+-		added_shaders[added_type_count]=shd;
+-		added_type_count++;
++		added_materials.push_back(mat);
++		added_shaders.push_back(shd);
+ 		return true;
+ 	}
+ };
+@@ -1324,11 +1326,12 @@
+ void DX8FVFCategoryContainer::Generate_Texture_Categories(Vertex_Split_Table& split_table,unsigned vertex_offset)
+ {
+ 	int polygon_count=split_table.Get_Polygon_Count();
+-	int index_count=polygon_count*3*split_table.Get_Pass_Count(); 
++	int index_count=polygon_count*3*split_table.Get_Pass_Count();
++	if (index_count>65535) return;	// the index buffer's count is an unsigned short; sizing by this would truncate
+ 
+ 	/*
+ 	** If we don't have an index buffer yet, allocate one.  Make it hold at least 12000 entries,
+-	** more if the mesh requires it.  
++	** more if the mesh requires it.
+ 	*/
+ 	if (!index_buffer) {
+ 		int ib_size=12000;  
+@@ -1415,8 +1418,11 @@
+ 
+ 	const int vertex_count = mmc->Get_Vertex_Count();
+ 	const uint16 * bone_links = mmc->Get_Vertex_Bone_Links();
++	// The buffer's vertex count is an unsigned short: 65536 would truncate
++	// to 0, allocate nothing, and the append below would write the whole
++	// bind pose past a zero-byte block (the 1.31.4-1.31.7 frame-1 abort).
+ 	bool fits = bone_links != NULL && vertex_count > 0
+-		&& BindUsedVertices + vertex_count <= 65536;
++		&& BindUsedVertices + vertex_count <= 65535;
+ 	if (fits) {
+ 		for (int v = 0; v < vertex_count; ++v) {
+ 			if (bone_links[v] > 255) { fits = false; break; }
+@@ -1424,7 +1430,7 @@
+ 	}
+ 	if (fits && BindVertexBuffer == NULL) {
+ 		BindVertexBuffer = NEW_REF(DX8VertexBufferClass, (
+-			DX8_FVF_SKIN, 65536, DX8VertexBufferClass::USAGE_DEFAULT));
++			DX8_FVF_SKIN, 65535, DX8VertexBufferClass::USAGE_DEFAULT));
+ 	}
+ 	if (fits && BindVertexBuffer != NULL) {
+ 		VertexBufferClass::AppendLockClass lock(BindVertexBuffer, BindUsedVertices, vertex_count);
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp
+@@ -325,6 +325,15 @@
+ 	{
+ 		const Fracture::Fragment &f = a.fragments[i];
+ 		s.slotOf[i] = (unsigned short)( f.part < slotOfPart.size() ? slotOfPart[f.part] : 0 );
++		// A single fragment past the unsigned-short buffer ceiling cannot
++		// join any chunk whole; leave it unchunked (no ranges, never drawn)
++		// rather than size a buffer by a count that truncates.
++		if( f.vertices > 65535 || 3 * f.triangles > 65535 )
++		{
++			s.chunkOf[i] = 0xFFFFFFFF;
++			s.baseVertex[i] = 0;
++			continue;
++		}
+ 		if( s.chunks.empty() || s.chunks.back().vertexCount + f.vertices > 65535
+ 			|| s.chunks.back().indices.size() + 3 * f.triangles > 65535 )
+ 		{
+@@ -1335,6 +1344,8 @@
+ 	{
+ 		const Moving &m = m_moving[k];
+ 		const unsigned c = m_shared->chunkOf[m.fragment];
++		if( c >= m_shared->chunks.size() )
++			continue;	// an unchunked oversize fragment: nothing was baked for it
+ 		const Chunk &chunk = m_shared->chunks[c];
+ 		if( c != lastChunk )
+ 		{
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
+@@ -260,6 +260,16 @@
+ 				return;
+ 			}
+ 			const Matrix3D &tm = node->Get_Transform();
++			// Reject during the walk, not after it: past the chunk ceilings
++			// the 16-bit base would wrap and the baked indices would point
++			// at the wrong vertices.
++			if( sink.verts.size() + (size_t)vcount > MERGE_CHUNK_MAX_VERTS
++				|| sink.indices.size() + (size_t)pcount * 3 > MERGE_CHUNK_MAX_INDICES )
++			{
++				sink.ok = false;
++				sink.fail = 5;
++				return;
++			}
+ 			const UnsignedShort base = (UnsignedShort)sink.verts.size();
+ 			sink.verts.resize( sink.verts.size() + vcount );
+ 			for (Int v = 0; v < vcount; ++v)
