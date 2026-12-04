@@ -571,6 +571,20 @@ jobs:
           grep -q "return category ? category->Get_Container() : NULL;" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp"
           ! grep -q "Peek_Head()->" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp"
           ! grep -q "Peek_Head()->" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
+          # c35 (1.31.7): the 1.31.6 frame-1 abort was heap corruption from the static
+          # shadow merge: drawChunkIndices sized its scratch index buffer by
+          # (unsigned short)chunk->indices.size() with chunk indices uncapped, so past
+          # 65535 indices the allocation truncated and the index copy overran the heap
+          # (scudo abort after the first terrain draws). Cap chunk indices, size the
+          # scratch by the draw, and keep the crash handler's first line PC-first.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c35-frame1guard.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c35-frame1guard.patch"
+          grep -q "MERGE_CHUNK_MAX_INDICES" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp"
+          grep -q "CRASH sig=" "$SRC/GeneralsMD/Code/GameEngine/Source/Common/System/CrashHandlerPosix.cpp"
+          grep -q "m_curNumRoadIndices + 6 > m_maxRoadIndex" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DRoadBuffer.cpp"
+          ! grep -q "(unsigned short)chunk->indices.size()" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp"
+          ! grep -q "Get_Texture_Category()->Add_Render_Task" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp"
+          ! grep -q "Get_Texture_Category()->Add_Render_Task" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
