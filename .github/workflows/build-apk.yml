@@ -67,6 +67,10 @@ on:
         type: string
         description: "Stable versionCode (required for manual builds, digits only). Must increase between published releases. Ignored on push/nightly runs."
         default: ""
+      asan:
+        type: boolean
+        description: "Diagnostic build with AddressSanitizer (not a release). version_name/version_code still required."
+        default: false
   push:
     branches: [main]
     paths:
@@ -929,7 +933,9 @@ jobs:
           mkdir -p "$PWD/host-tools"
           c++ -O2 -std=c++17 "$SRC/GeneralsMD/Code/Tools/fingerprint/build_fingerprint.cpp" -o "$PWD/host-tools/build_fingerprint"
           export PATH="$PWD/host-tools:$PATH"
-          cmake -S "$SRC/GeneralsMD/Code" -B "$PWD/rfx-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DZH_NATIVE_OPT=ON -DZH_MCPU_FULL=OFF
+          ASAN_ARGS=()
+          if [ "${{ inputs.asan }}" = "true" ]; then ASAN_ARGS=(-DZH_NATIVE_OPT=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_C_FLAGS=-fsanitize=address -fno-omit-frame-pointer" "-DCMAKE_CXX_FLAGS=-fsanitize=address -fno-omit-frame-pointer" -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address); fi
+          cmake -S "$SRC/GeneralsMD/Code" -B "$PWD/rfx-build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DZH_NATIVE_OPT=ON -DZH_MCPU_FULL=OFF "${ASAN_ARGS[@]}"
           cmake --build "$PWD/rfx-build" --target sdl_gpu_frame_selfcheck -j"$(nproc)"
           # v1.29: build-only gate -- the selfcheck is asserted here
           # and never copied into the package (no libmainrfx.so ships).
@@ -1024,7 +1030,7 @@ jobs:
           # there is no workspace libmainz60.so to strip.
           # The C4 game library's packaged copy, same discipline.
           [ -f "${GITHUB_WORKSPACE}/libmainrfxgame.so" ] || { echo "::error::libmainrfxgame.so missing at strip time (C4 game staging lost)"; exit 1; }
-          "$STRIP" --strip-unneeded "${GITHUB_WORKSPACE}/libmainrfxgame.so"
+          if [ "${{ inputs.asan }}" != "true" ]; then "$STRIP" --strip-unneeded "${GITHUB_WORKSPACE}/libmainrfxgame.so"; fi
 
       # v1.22: the Reforged engine's own data layer (its *Reforged.ini
       # set, cursors, scripts, window files, HUD textures) ships
@@ -1070,10 +1076,28 @@ jobs:
       # output path. The release output is signed with the project's own
       # committed debug keystore (project config) -- re-signing with the
       # dedicated release keystore happens locally, never in CI.
+      # ASan diagnostic builds only: stage the sanitizer runtime and
+      # wrap.sh into jniLibs (the packaging script wipes jniLibs, so
+      # the copy is injected into the script right after its mkdir),
+      # and build the debug variant so the app is debuggable and the
+      # system honours wrap.sh.
+      - name: Stage ASan runtime (diagnostic builds only)
+        if: ${{ inputs.asan }}
+        run: |
+          set -euo pipefail
+          ASAN_RUNTIME="$(find "${ANDROID_NDK_HOME}" -name 'libclang_rt.asan-aarch64-android.so' | head -1)"
+          [ -n "${ASAN_RUNTIME}" ] && [ -f "${ASAN_RUNTIME}" ] || { echo "::error::ASan runtime not found in NDK"; exit 1; }
+          printf '%s\n' '#!/system/bin/sh' 'HERE="$(cd "$(dirname "$0")" && pwd)"' 'export ASAN_OPTIONS=abort_on_error=1:detect_odr_violation=0:log_path=/storage/emulated/0/ZeroHourReforged/User/asan' 'exec "$@"' > "${RUNNER_TEMP}/wrap.sh"
+          chmod +x "${RUNNER_TEMP}/wrap.sh"
+          sed -i 's|mkdir -p "${JNILIBS}"|mkdir -p "${JNILIBS}"\ncp "${GX_ASAN_RUNTIME}" "${JNILIBS}/"\ncp "${GX_ASAN_WRAP}" "${JNILIBS}/wrap.sh"|' scripts/build/android/package-android-zh.sh
+          grep -q 'GX_ASAN_RUNTIME' scripts/build/android/package-android-zh.sh || { echo "::error::jniLibs staging injection failed"; exit 1; }
+          echo "GX_ASAN_RUNTIME=${ASAN_RUNTIME}" >> "${GITHUB_ENV}"
+          echo "GX_ASAN_WRAP=${RUNNER_TEMP}/wrap.sh" >> "${GITHUB_ENV}"
+          echo "ASan runtime: ${ASAN_RUNTIME}"
       - name: Package APK (release)
         env:
           GX_ANDROID_STAGING: ${{ github.workspace }}/android-staging
-          GX_GRADLE_TASK: assembleRelease
+          GX_GRADLE_TASK: ${{ inputs.asan && 'assembleDebug' || 'assembleRelease' }}
           # v1.20 (owner's order): EMPTY -- the packaging script skips
           # the play-engine copy when GX_ENGINE_LIB is empty; this build
           # ships the Reforged test payload only, no play engine.
@@ -1094,6 +1118,7 @@ jobs:
         id: locate
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then APK="android/app/build/outputs/apk/debug/app-debug.apk"; fi
           if [ ! -f "$APK" ]; then echo "::error::APK not found at $APK"; exit 1; fi
           cp "$APK" "ZeroHourReforged.apk"
           ls -la "ZeroHourReforged.apk"
