@@ -555,6 +555,14 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c32-public-ww.patch"
           grep -q "WW3D2.*WWLib.*WWDebug.*WWMath" "$SRC/GeneralsMD/Code/CMakeLists.txt"
           grep -q "Capture_Snapshot(snapshot)" "$SRC/GeneralsMD/Code/Tests/test_sdl_program_cache.cpp"
+          # (1.31.5 c33, after the 1.31.4 device test) the holder dtor
+          # called isBorrowedForParallel() on a null m_mpo after
+          # release(): a virtual call on nullptr at scope exit, crashing
+          # iterateAllObjects at startup (PC libmainrfxgame.so+0x19FAD40).
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c33-holderguard.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c33-holderguard.patch"
+          grep -q "if (m_mpo) { if (m_mpo->isBorrowedForParallel())" "$SRC/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h"
+          ! grep -q "~MemoryPoolObjectHolder() { if (m_mpo->isBorrowedForParallel())" "$SRC/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
