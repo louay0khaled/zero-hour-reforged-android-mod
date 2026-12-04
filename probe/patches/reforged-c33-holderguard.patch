@@ -1,0 +1,16 @@
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h b/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h
+index 2e37b4a..8c73038 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h
+@@ -791,7 +791,10 @@ public:
+ 	MemoryPoolObjectHolder(MemoryPoolObject *mpo = NULL) : m_mpo(mpo) { }
+ 	void hold(MemoryPoolObject *mpo) { DEBUG_ASSERTCRASH(!m_mpo, ("already holding")); m_mpo = mpo; }
+ 	void release() { m_mpo = NULL; }
+-	~MemoryPoolObjectHolder() { if (m_mpo->isBorrowedForParallel()) m_mpo->recycleBorrowedForParallel(); else m_mpo->deleteInstance(); }
++	// Guard on m_mpo first: release() nulls it, and calling isBorrowedForParallel()
++	// on a null m_mpo is a virtual call on nullptr (1.31.4 startup crash in
++	// PartitionManager::iterateAllObjects, PC libmainrfxgame.so+0x19FAD40).
++	~MemoryPoolObjectHolder() { if (m_mpo) { if (m_mpo->isBorrowedForParallel()) m_mpo->recycleBorrowedForParallel(); else m_mpo->deleteInstance(); } }
+ };
+ 
+ 
