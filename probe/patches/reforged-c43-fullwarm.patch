@@ -1,0 +1,625 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index e5e5c4c..35a7abf 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -665,6 +665,22 @@ void PosixDevice9::Log_Render_Census()
+ 		}
+ 	}
+ 	CensusRefusalsSeen = DrawRefusals;
++	// (c43) The [pipeline] census: what the window paid for first-use
++	// pipeline builds.  A window after the load with built 0 proves the
++	// warm-up caught every key the frame needs; a window still building
++	// pipelines mid-frame is the storm's signal, with the milliseconds
++	// it cost and the program-compile milliseconds beside it.
++	if (Pipelines != NULL && Programs != NULL) {
++		unsigned int built = 0;
++		double build_ms = 0.0;
++		Pipelines->Take_Build_Stats(built, build_ms);
++		const double compile_ms = Programs->Milliseconds_Compiling();
++		static double last_compile_ms = 0.0;
++		fprintf(stderr, "[pipeline] built %u distinct %u build-ms %.0f canon-drops %u compile-ms %.0f\n",
++			built, (unsigned)Pipelines->Distinct_Keys(), build_ms, Sdl_Canonical_Merges(),
++			compile_ms - last_compile_ms);
++		last_compile_ms = compile_ms;
++	}
+ 	Census2D = CensusUI = CensusStaticFails = CensusWater = CensusWaterPrims = 0;
+ 	g_CensusTaps = g_CensusDrags = 0;
+ 	g_Census2DImages = g_Census2DFlushes = g_Census2DTris = 0;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 6f2a2ea..9398ce8 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -336,6 +336,11 @@ public:
+ 	unsigned Warmup_Sweep_Textures(double budget_ms, double &spent_ms);
+ 	void Warmup_Present_Pipelines();
+ 	void Warmup_Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) const;
++	/// (c43) The [pipeline] census's cumulative counters, for the
++	/// warm-up's before/after: pipelines built, distinct keys live,
++	/// milliseconds spent building pipelines, milliseconds compiling
++	/// programs.  Deltas of these are the warm-up's own cost.
++	void Warmup_Pipeline_Stats(unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms) const;
+ 	/// Draws recorded on the GPU, and the draws refused, by reason.
+ 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
+ 	/// Rigid GPU skinning's device door (1.31.4): the GpuSkin side
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+index 64c11a9..2f8e269 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+@@ -85,6 +85,39 @@ void collect_texture(TextureBaseClass *tex, void *context)
+ 	}
+ }
+ 
++// (c43) The full warm-up's own switch, beside the warm-up's: ZH_FULLWARM=0,
++// or gx-nofullwarm.flag beside the run log, falls back to the old
++// five-render, 20-second warm-up.  Checked once, like warmup_enabled.
++bool full_warmup_enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		enabled = 1;
++		const char *env = std::getenv("ZH_FULLWARM");
++		if (env != NULL && env[0] == '0') {
++			enabled = 0;
++		}
++		else {
++			const char *dir = std::getenv("ZH_USER_DATA_DIR");
++			if (dir != NULL && *dir != '\0') {
++				const std::string base(dir);
++				const std::string paths[2] = { base + "/gx-nofullwarm.flag", base + "/../gx-nofullwarm.flag" };
++				for (const std::string &path : paths) {
++					if (std::FILE *f = std::fopen(path.c_str(), "rb")) {
++						std::fclose(f);
++						enabled = 0;
++						break;
++					}
++				}
++			}
++		}
++		if (!enabled) {
++			std::fprintf(stderr, "[warmup] full warm-up off (gx-nofullwarm.flag)\n");
++		}
++	}
++	return enabled != 0;
++}
++
+ double elapsed_ms(Uint64 start_ns)
+ {
+ 	return (double)(SDL_GetTicksNS() - start_ns) / 1.0e6;
+@@ -174,6 +207,14 @@ void PosixDevice9::Warmup_Counts(unsigned &programs, unsigned &pipelines, unsign
+ 	textures = Mirrors != NULL ? Mirrors->Textures_Uploaded() : 0;
+ }
+ 
++void PosixDevice9::Warmup_Pipeline_Stats(unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms) const
++{
++	pipelines = Pipelines != NULL ? Pipelines->Pipelines_Built() : 0;
++	distinct = Pipelines != NULL ? (unsigned)Pipelines->Distinct_Keys() : 0;
++	build_ms = Pipelines != NULL ? Pipelines->Build_Milliseconds() : 0.0;
++	compile_ms = Programs != NULL ? Programs->Milliseconds_Compiling() : 0.0;
++}
++
+ namespace RenderWarmup {
+ 
+ bool Enabled(IDirect3DDevice9 *device)
+@@ -181,6 +222,20 @@ bool Enabled(IDirect3DDevice9 *device)
+ 	return device != NULL && warmup_enabled();
+ }
+ 
++bool FullEnabled(IDirect3DDevice9 *device)
++{
++	return device != NULL && warmup_enabled() && full_warmup_enabled();
++}
++
++void PipelineStats(IDirect3DDevice9 *device, unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms)
++{
++	pipelines = distinct = 0;
++	build_ms = compile_ms = 0.0;
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Pipeline_Stats(pipelines, distinct, build_ms, compile_ms);
++	}
++}
++
+ void DiscardFrame(IDirect3DDevice9 *device)
+ {
+ 	if (device != NULL) {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+index 1e9802d..26b58d1 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+@@ -189,6 +189,74 @@ bool Sdl_Vertex_Layout_From_Elements(const D3DVERTEXELEMENT9 *elements, unsigned
+ 	return true;
+ }
+ 
++// (c43) Attributes canonicalization drops, process cumulative (see the
++// header).  Counted at key formation: a formation that drops an
++// attribute is one key merged with the key the layout would have had.
++static unsigned int g_canonical_merges = 0;
++
++unsigned int Sdl_Canonical_Merges()
++{
++	return g_canonical_merges;
++}
++
++unsigned int Sdl_Canonicalize_Layout(RenderUInt32 fvf, SdlVertexLayout &layout)
++{
++	// The vertex shader's input signature is the FVF's, and no more:
++	// ffvertex.h generates its Input structure from these same bits
++	// (position always; bone indices only for a blend-weighted XYZB1
++	// format; normal, diffuse and specular where the format carries
++	// them; one coordinate set per format set, capped at four), and the
++	// transcribed tree/grass programs read {0, 1, 2, 4}, the FVF
++	// XYZ|NORMAL|DIFFUSE|TEX1's set.  An attribute outside that set is
++	// never read by any program generated from this FVF, so dropping it
++	// from the pipeline's vertex input cannot change a drawn result.
++	// The stride is the buffer's pitch and is kept untouched.
++	const RenderUInt32 position = fvf & D3DFVF_POSITION_MASK;
++	// Indexed by vertex location, not by attribute slot: location 12
++	// (the bone indices) is past MAXIMUM_ATTRIBUTES (9).
++	bool consumed[13];
++	for (unsigned int i = 0; i < 13; ++i) {
++		consumed[i] = false;
++	}
++	// Location 0, the position, is always read.
++	consumed[0] = true;
++	// Location 12, the bone indices, only for a blend-weighted XYZB1
++	// format: description.Skinned is exactly that test, and every
++	// other blend-weighted format is deformed to a plain one before
++	// its pipeline is keyed.
++	if (position == D3DFVF_XYZB1) {
++		consumed[12] = true;
++	}
++	if ((fvf & D3DFVF_NORMAL) != 0) {
++		consumed[1] = true;
++	}
++	if ((fvf & D3DFVF_DIFFUSE) != 0) {
++		consumed[2] = true;
++	}
++	if ((fvf & D3DFVF_SPECULAR) != 0) {
++		consumed[3] = true;
++	}
++	const unsigned int sets = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
++	for (unsigned int set = 0; set < sets && set < 4; ++set) {
++		consumed[4 + set] = true;
++	}
++	unsigned int kept = 0;
++	unsigned int dropped = 0;
++	for (unsigned int i = 0; i < layout.AttributeCount && i < SdlVertexLayout::MAXIMUM_ATTRIBUTES; ++i) {
++		if (layout.Location[i] < 13 && consumed[layout.Location[i]]) {
++			layout.Location[kept] = layout.Location[i];
++			layout.Format[kept] = layout.Format[i];
++			layout.Offset[kept] = layout.Offset[i];
++			++kept;
++		}
++		else {
++			++dropped;
++		}
++	}
++	layout.AttributeCount = kept;
++	return dropped;
++}
++
+ //-------------------------------------------------------------------------------------------------
+ // The pipeline key.
+ //-------------------------------------------------------------------------------------------------
+@@ -293,10 +361,20 @@ bool Sdl_Pipeline_Key(const RenderUInt32 rs[256], D3DPRIMITIVETYPE primitive, SD
+ 	key.PixelShader = pixel_shader;
+ 	key.FVF = fvf;
+ 	if (layout != NULL) {
+-		key.LayoutStride = layout->Stride;
+-		key.LayoutCount = (uint8_t)layout->AttributeCount;
+-		for (unsigned int i = 0; i < layout->AttributeCount && i < SdlVertexLayout::MAXIMUM_ATTRIBUTES; ++i)
+-			key.LayoutPacked[i] = layout->Location[i] | (layout->Format[i] << 8) | (layout->Offset[i] << 16);
++		// (c43) Canonicalize the layout against the FVF before packing:
++		// two declarations that differ only in an attribute no program
++		// generated from this FVF reads pack to the same key, so they
++		// share one pipeline.  The stride is kept: it is the buffer's
++		// pitch, and two strides still mean two pipelines.
++		SdlVertexLayout canon = *layout;
++		const unsigned int dropped = Sdl_Canonicalize_Layout(fvf, canon);
++		if (dropped > 0) {
++			++g_canonical_merges;
++		}
++		key.LayoutStride = canon.Stride;
++		key.LayoutCount = (uint8_t)canon.AttributeCount;
++		for (unsigned int i = 0; i < canon.AttributeCount && i < SdlVertexLayout::MAXIMUM_ATTRIBUTES; ++i)
++			key.LayoutPacked[i] = canon.Location[i] | (canon.Format[i] << 8) | (canon.Offset[i] << 16);
+ 	}
+ 	key.ColourFormat = colour_format;
+ 	key.DepthFormat = depth_format;
+@@ -403,7 +481,10 @@ bool SdlPipelineKeyEqual::operator()(const SdlPipelineKey &left, const SdlPipeli
+ SdlPipelineCache::SdlPipelineCache(SDL_GPUDevice *device) :
+ 	Device(device),
+ 	LastPipeline(NULL),
+-	Built(0)
++	Built(0),
++	BuildMilliseconds(0.0),
++	BuiltSinceTake(0),
++	BuildMsSinceTake(0.0)
+ {
+ 	memset(&LastKey, 0, sizeof(LastKey));
+ }
+@@ -514,10 +595,19 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
+ 		info.target_info.num_color_targets = key.ColourFormat ? 1 : 0;
+ 		info.target_info.has_depth_stencil_target = key.DepthFormat != 0;
+ 		info.target_info.depth_stencil_format = (SDL_GPUTextureFormat)key.DepthFormat;
+-		const double started = Sdl_Creation_Log_Asked() ? Sdl_Now_Ms() : 0.0;
++		// (c43) Time every pipeline creation, not only when the creation
++		// log is asked for: the [pipeline] census needs the build cost
++		// of every window, and a slow window is the storm's signal.
++		const double started = Sdl_Now_Ms();
+ 		if (sunReceiver && Sdl_Sun_Shadow_Fault("receiver-pipeline"))
+ 			SDL_SetError("injected sun receiver pipeline failure");
+ 		else pipeline = SDL_CreateGPUGraphicsPipeline(Device, &info);
++		const double build_ms = Sdl_Now_Ms() - started;
++		if (pipeline != NULL) {
++			BuildMilliseconds += build_ms;
++			++BuiltSinceTake;
++			BuildMsSinceTake += build_ms;
++		}
+ 		if (Sdl_Creation_Log_Asked()) {
+ 			char detail[96];
+ 			snprintf(detail, sizeof(detail), "#%u, %u attributes, blend %u, depth %u/%u", Built + 1, layout.AttributeCount,
+@@ -704,6 +794,29 @@ unsigned int SdlPipelineCache::Take_Misses()
+ 	return misses;
+ }
+ 
++// (c43) The [pipeline] census's drain: builds and build milliseconds
++// since the last call.  The distinct-key count is live, not drained.
++void SdlPipelineCache::Take_Build_Stats(unsigned int &built, double &build_ms)
++{
++	std::unique_lock<std::shared_mutex> lock(Lock);
++	built = BuiltSinceTake;
++	build_ms = BuildMsSinceTake;
++	BuiltSinceTake = 0;
++	BuildMsSinceTake = 0.0;
++}
++
++double SdlPipelineCache::Build_Milliseconds() const
++{
++	std::shared_lock<std::shared_mutex> lock(Lock);
++	return BuildMilliseconds;
++}
++
++size_t SdlPipelineCache::Distinct_Keys() const
++{
++	std::shared_lock<std::shared_mutex> lock(Lock);
++	return Pipelines.size();
++}
++
+ SDL_GPUSampler *SdlSamplerCache::Sampler_Peek(const RenderUInt32 sampler_states[14]) const
+ {
+ 	Key key;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+index a86da16..e70d845 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+@@ -70,6 +70,23 @@ bool Sdl_Vertex_Layout(RenderUInt32 fvf, SdlVertexLayout &layout, std::string &r
+ bool Sdl_Vertex_Layout_From_Elements(const D3DVERTEXELEMENT9 *elements, unsigned int count,
+ 	unsigned int stream_stride, SdlVertexLayout &layout, std::string &refusal);
+ 
++// (c43) Canonicalize a declaration layout against the vertex format the
++// draw's program was generated from: drop the attributes no program
++// generated from that FVF declares as inputs, so two declarations that
++// differ only in an unread element share one pipeline.  The vertex input
++// the shader reads is exactly the FVF's: position (location 0) always,
++// bone indices (12) only for a blend-weighted XYZB1 format, the normal
++// (1), diffuse (2) and specular (3) colours where the format carries
++// them, and coordinate set n (4 + n) for the format's sets, capped at
++// four -- ffvertex.h generates its Input structure from those same bits,
++// and the transcribed tree/grass programs read {0, 1, 2, 4}, which is
++// the FVF XYZ|NORMAL|DIFFUSE|TEX1's set.  The stream stride is kept:
++// it is the buffer's pitch, not an attribute, and two strides still
++// mean two pipelines.  Dropping can only remove what the shader never
++// reads, so the drawn result cannot change; returns how many attributes
++// were dropped.
++unsigned int Sdl_Canonicalize_Layout(RenderUInt32 fvf, SdlVertexLayout &layout);
++
+ /// Everything a pipeline is made from.  Built with memset first, so the padding is zero and two keys
+ /// compare equal exactly when their bytes do.
+ struct SdlPipelineKey
+@@ -131,6 +148,12 @@ public:
+ 	/// Pipelines made (cache misses) since the last call, drained (Phase 0).
+ 	unsigned int Take_Misses();
+ 	unsigned int Pipelines_Built() const { return Built; }
++	/// (c43) Pipeline-build census: the builds and the milliseconds spent
++	/// making them since the last call, drained like Take_Misses.
++	/// Distinct_Keys is the live distinct-key count (not drained).
++	void Take_Build_Stats(unsigned int &built, double &build_ms);
++	double Build_Milliseconds() const;
++	size_t Distinct_Keys() const;
+ 	/// Names a program for a refusal's log line (the device points it at SdlProgramCache::Key_Of).
+ 	std::function<std::string(const SDL_GPUShader *)> Describe_Shader;
+ 
+@@ -142,8 +165,19 @@ private:
+ 	SdlPipelineKey LastKey;
+ 	SDL_GPUGraphicsPipeline *LastPipeline;
+ 	unsigned int Built;
++	// (c43) Build census, all under Lock: milliseconds spent inside
++	// SDL_CreateGPUGraphicsPipeline, with a since-last-drain copy.
++	double BuildMilliseconds;
++	unsigned int BuiltSinceTake;
++	double BuildMsSinceTake;
+ };
+ 
++// (c43) Attributes canonicalization dropped at key formation, process
++// cumulative: the count of key formations whose layout lost an attribute
++// no program generated from the key's FVF declares.  A growing count
++// proves canonicalization is merging keys on device.
++unsigned int Sdl_Canonical_Merges();
++
+ /// A sampler's description from D3D9's sampler states (the device's SamplerStates row).  False, with
+ /// the reason, for an address mode or filter SDL3 GPU has not got.  The description is an
+ /// SDL_GPUSamplerCreateInfo; void * keeps SDL's header out of this one.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 968dad2..56648c2 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2687,13 +2687,38 @@ CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
+    while the budget lasts, for the closer LODs' buffers.  Then every
+    managed texture is swept into the GPU mirror and the present pipelines
+    are built.  The whole pass is capped: past the budget, whatever is
+-   left compiles on first use, as it did before. */
++   left compiles on first use, as it did before.
++   (c43) The full warm-up, once per process: 1.31.10's shell froze the
++   whole phone with only 120 presents in six minutes, and its warm-up
++   built just 25 pipelines in 28 seconds -- the first render alone blew
++   the 20-second cap, so the quadrant placements never ran, the texture
++   sweep starved (swept=1), and the menu kept meeting new program and
++   pipeline keys mid-frame, stalling the compositor until the system
++   UI froze too.  The full pass segments the budget instead of cutting
++   the pass off: every placement runs unless the whole 120-second cap
++   is spent, the menu itself is drawn once discarded (its 2D pipelines
++   are keys the scene renders never touch), and the texture sweep gets
++   its own 20-second slice.  Later loads of the same process reuse the
++   pipelines the first pass built, so they keep the old 20-second cap.
++   Off with gx-nofullwarm.flag (or ZH_FULLWARM=0); gx-nowarmup.flag
++   still turns the whole warm-up off. */
+ static void runLoadWarmup( W3DView *primaryView )
+ {
+ 	const UnsignedInt warmStart = Clock_Milliseconds();
+ 	const UnsignedInt WARMUP_BUDGET_MS = 20000;
++	// (c43) 120 seconds for the one full pass of the process: the
++	// 1.31.10 shell's first render alone took 28 seconds, so a 20-second
++	// cap cut the pass off before it had warmed anything.
++	const UnsignedInt FULL_WARMUP_BUDGET_MS = 120000;
++	const UnsignedInt FULL_WARMUP_SWEEP_MS = 20000;
++	static Bool fullWarmDone = FALSE;
++	const Bool fullWarm = !fullWarmDone && RenderWarmup::FullEnabled();
++	const UnsignedInt budgetMs = fullWarm ? FULL_WARMUP_BUDGET_MS : WARMUP_BUDGET_MS;
+ 	unsigned programsBefore, pipelinesBefore, texturesBefore;
+ 	RenderWarmup::Counts( programsBefore, pipelinesBefore, texturesBefore );
++	unsigned pipeBefore = 0, pipeDistinct = 0;
++	double pipeBuildBefore = 0.0, pipeCompileBefore = 0.0;
++	RenderWarmup::PipelineStats( pipeBefore, pipeDistinct, pipeBuildBefore, pipeCompileBefore );
+ 
+ 	unsigned renders = 0;
+ 	if ( W3DDisplay::m_3DScene && primaryView && primaryView->get3DCamera() && TheTerrainLogic )
+@@ -2727,7 +2752,11 @@ static void runLoadWarmup( W3DView *primaryView )
+ 			};
+ 			for ( int i = 0; i < 5; ++i )
+ 			{
+-				if ( i > 0 && Clock_Milliseconds() - warmStart >= WARMUP_BUDGET_MS )
++				// (c43) The cap is the whole pass's, not the first
++				// placement's: in 1.31.10 the first render alone took 28
++				// seconds, so the old 20-second check cut placements 2-5
++				// off before they had warmed anything.
++				if ( i > 0 && Clock_Milliseconds() - warmStart >= budgetMs )
+ 					break;
+ 				CameraClass warmCam;
+ 				warmCam.Set_Viewport( vpMin, vpMax );
+@@ -2745,13 +2774,58 @@ static void runLoadWarmup( W3DView *primaryView )
+ 				WW3D::End_Render( false );
+ 				RenderWarmup::DiscardFrame();
+ 				++renders;
++				// (c43) One progress line per placement: a placement that
++				// builds nothing new is visible as such, and a placement
++				// that takes seconds names itself instead of hiding in
++				// the pass total.
++				if ( fullWarm )
++				{
++					unsigned pNow, qNow, tNow;
++					RenderWarmup::Counts( pNow, qNow, tNow );
++					fprintf( stderr, "[warmup] placement %u: +%u pipelines +%u programs in %u ms\n",
++						renders, qNow - pipelinesBefore, pNow - programsBefore,
++						Clock_Milliseconds() - warmStart );
++					fflush( stderr );
++				}
+ 			}
+ 		}
+ 	}
+ 
++	// (c43) Warm the menu itself, once, discarded: the menu's 2D pipelines
++	// are keys the scene renders never touch, and in 1.31.10 the menu kept
++	// meeting them mid-frame, stalling the compositor.  This draws the
++	// windows the shell has actually pushed, through the same draw the
++	// real frame uses -- no key of its own.  The load screen's own frames
++	// already drew the loading UI, not the menu.
++	unsigned uiWarmed = 0;
++	if ( fullWarm && TheInGameUI != NULL
++		&& Clock_Milliseconds() - warmStart < budgetMs
++		&& WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK )
++	{
++		RenderPost::FinishFrame();
++		TheInGameUI->draw();
++		if ( TheMouse )
++			TheMouse->draw();
++		WW3D::End_Render( false );
++		RenderWarmup::DiscardFrame();
++		uiWarmed = 1;
++		unsigned pNow, qNow, tNow;
++		RenderWarmup::Counts( pNow, qNow, tNow );
++		fprintf( stderr, "[warmup] ui: +%u pipelines +%u programs in %u ms\n",
++			qNow - pipelinesBefore, pNow - programsBefore,
++			Clock_Milliseconds() - warmStart );
++		fflush( stderr );
++	}
++
+ 	double sweepMs = 0.0;
+-	const double remainingMs = (double)WARMUP_BUDGET_MS - (double)( Clock_Milliseconds() - warmStart );
+-	const unsigned swept = remainingMs > 0.0 ? RenderWarmup::SweepTextures( remainingMs, sweepMs ) : 0;
++	// (c43) The sweep gets its own slice in the full pass: in 1.31.10
++	// the renders ate the whole 20 seconds and the sweep starved at 1
++	// texture.  The old pass keeps the remaining-budget rule.
++	const double remainingMs = (double)budgetMs - (double)( Clock_Milliseconds() - warmStart );
++	const double sweepBudgetMs = fullWarm
++		? ( remainingMs > (double)FULL_WARMUP_SWEEP_MS ? (double)FULL_WARMUP_SWEEP_MS : remainingMs )
++		: remainingMs;
++	const unsigned swept = sweepBudgetMs > 0.0 ? RenderWarmup::SweepTextures( sweepBudgetMs, sweepMs ) : 0;
+ 	RenderWarmup::PresentPipelines();
+ 
+ 	unsigned programsAfter, pipelinesAfter, texturesAfter;
+@@ -2760,6 +2834,19 @@ static void runLoadWarmup( W3DView *primaryView )
+ 		pipelinesAfter - pipelinesBefore, programsAfter - programsBefore,
+ 		texturesAfter - texturesBefore, Clock_Milliseconds() - warmStart, renders, swept );
+ 	fflush( stderr );
++	if ( fullWarm )
++	{
++		unsigned pipeAfter = 0, pipeDistinctAfter = 0;
++		double pipeBuildAfter = 0.0, pipeCompileAfter = 0.0;
++		RenderWarmup::PipelineStats( pipeAfter, pipeDistinctAfter, pipeBuildAfter, pipeCompileAfter );
++		fprintf( stderr, "[warmup-full] placements=%u ui=%u swept=%u in %u ms\n",
++			renders, uiWarmed, swept, Clock_Milliseconds() - warmStart );
++		fprintf( stderr, "[pipeline] built %u distinct %u build-ms %.0f compile-ms %.0f\n",
++			pipeAfter - pipeBefore, pipeDistinctAfter, pipeBuildAfter - pipeBuildBefore,
++			pipeCompileAfter - pipeCompileBefore );
++		fflush( stderr );
++		fullWarmDone = TRUE;
++	}
+ }
+ 
+ void W3DDisplay::draw( void )
+diff --git a/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+index cf59a71..4a3c4a4 100644
+--- a/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
++++ b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+@@ -46,12 +46,25 @@ void PresentPipelines();
+ // The caches' built counts, for the warm-up log line's before/after.
+ void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures);
+ 
++// (c43) Whether the full warm-up runs: ZH_FULLWARM=0 or a
++// gx-nofullwarm.flag beside the run log falls back to the old
++// five-render, 20-second warm-up.  Off with the warm-up itself.
++bool FullEnabled();
++
++// (c43) The [pipeline] census's cumulative counters: pipelines built,
++// distinct keys live, milliseconds spent building pipelines,
++// milliseconds compiling programs.  Deltas across a warm-up are the
++// warm-up's own cost.
++void PipelineStats(unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms);
++
+ #if !defined(_WIN32)
+ bool Enabled(IDirect3DDevice9 *);
++bool FullEnabled(IDirect3DDevice9 *);
+ void DiscardFrame(IDirect3DDevice9 *);
+ unsigned SweepTextures(IDirect3DDevice9 *, double budget_ms, double &spent_ms);
+ void PresentPipelines(IDirect3DDevice9 *);
+ void Counts(IDirect3DDevice9 *, unsigned &programs, unsigned &pipelines, unsigned &textures);
++void PipelineStats(IDirect3DDevice9 *, unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms);
+ #endif
+ 
+ } // namespace RenderWarmup
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+index 83df447..7cc5fcb 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+@@ -6174,6 +6174,21 @@ void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) {
+ 	Counts(DX8Wrapper::_Get_D3D_Device(), programs, pipelines, textures);
+ #endif
+ }
++bool FullEnabled() {
++#if defined(_WIN32)
++	return false; // the warm-up is the SDL backend's; Direct3D 11 keeps its own first-use costs
++#else
++	return FullEnabled(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++void PipelineStats(unsigned &pipelines, unsigned &distinct, double &build_ms, double &compile_ms) {
++#if defined(_WIN32)
++	pipelines = distinct = 0;
++	build_ms = compile_ms = 0.0;
++#else
++	PipelineStats(DX8Wrapper::_Get_D3D_Device(), pipelines, distinct, build_ms, compile_ms);
++#endif
++}
+ }
+ #if !defined(_WIN32)
+ struct SdlMainViewSnapshot;
+diff --git a/GeneralsMD/Code/Tests/test_sdl_pipeline_state.cpp b/GeneralsMD/Code/Tests/test_sdl_pipeline_state.cpp
+index 8e186f1..52b065d 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_pipeline_state.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_pipeline_state.cpp
+@@ -138,6 +138,9 @@ static void check_keys(PosixDevice9 *device)
+ 
+ 	// (c39) A declaration layout packs into the key: stride, count and
+ 	// attributes travel with it, and the key differs from the FVF key.
++	// (c43) The FVF names the texcoord the layout carries: canonicali-
++	// zation drops an attribute no program generated from the FVF reads,
++	// so a layout/FVF pair that disagrees about a set packs shorter.
+ 	{
+ 		SdlVertexLayout decl = {};
+ 		decl.Stride = 36;
+@@ -149,11 +152,64 @@ static void check_keys(PosixDevice9 *device)
+ 		decl.Format[1] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+ 		decl.Offset[1] = 28;
+ 		SdlPipelineKey decl_key;
+-		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &decl, NULL, D3DFVF_XYZ, colour, depth, decl_key, refusal));
++		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &decl, NULL, D3DFVF_XYZ | D3DFVF_TEX1, colour, depth, decl_key, refusal));
+ 		CHECK(decl_key.LayoutCount == 2 && decl_key.LayoutStride == 36);
+ 		CHECK(!SdlPipelineKeyEqual()(key, decl_key));
+ 	}
+ 
++	// (c43) Canonicalization: a layout that differs only in an attribute
++	// the FVF's program never reads packs to the same key, so the two
++	// declarations share one pipeline; a difference in a read attribute
++	// still splits the key.
++	{
++		const RenderUInt32 fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
++		SdlVertexLayout plain = {};
++		plain.Stride = 44;
++		plain.AttributeCount = 5;
++		plain.Location[0] = 0; plain.Format[0] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; plain.Offset[0] = 0;
++		plain.Location[1] = 1; plain.Format[1] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3; plain.Offset[1] = 12;
++		plain.Location[2] = 2; plain.Format[2] = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM; plain.Offset[2] = 24;
++		plain.Location[3] = 4; plain.Format[3] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; plain.Offset[3] = 28;
++		plain.Location[4] = 5; plain.Format[4] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; plain.Offset[4] = 36;
++		SdlVertexLayout extra = plain;
++		extra.AttributeCount = 6;
++		extra.Location[5] = 6; extra.Format[5] = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2; extra.Offset[5] = 40;
++		extra.Stride = 48;
++		SdlPipelineKey plain_key, extra_key;
++		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &plain, NULL, fvf, colour, depth, plain_key, refusal));
++		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &extra, NULL, fvf, colour, depth, extra_key, refusal));
++		CHECK(plain_key.LayoutCount == 5 && extra_key.LayoutCount == 5);
++		CHECK(extra_key.LayoutStride == 48 && plain_key.LayoutStride == 44);
++		CHECK(!SdlPipelineKeyEqual()(plain_key, extra_key));	// stride still splits the key
++		SdlVertexLayout same_stride = extra;
++		same_stride.Stride = 44;
++		SdlPipelineKey same_key;
++		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &same_stride, NULL, fvf, colour, depth, same_key, refusal));
++		CHECK(SdlPipelineKeyEqual()(plain_key, same_key));	// same stride: one pipeline
++		SdlVertexLayout moved = plain;
++		moved.Offset[3] = 32;	// a read attribute at another offset
++		SdlPipelineKey moved_key;
++		CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, &moved, NULL, fvf, colour, depth, moved_key, refusal));
++		CHECK(!SdlPipelineKeyEqual()(plain_key, moved_key));
++		// The canonicalizer itself: 1 dropped above, 0 on the plain one.
++		SdlVertexLayout probe = extra;
++		CHECK(Sdl_Canonicalize_Layout(fvf, probe) == 1 && probe.AttributeCount == 5);
++		SdlVertexLayout probe2 = plain;
++		CHECK(Sdl_Canonicalize_Layout(fvf, probe2) == 0 && probe2.AttributeCount == 5);
++		// Bone indices stay for a blend-weighted XYZB1 format (the
++		// skinned program reads them) and drop for XYZB3 (deformed to
++		// plain before its pipeline is keyed, so no program reads them).
++		const RenderUInt32 skinned = D3DFVF_XYZB1 | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
++		SdlVertexLayout sk = plain;
++		sk.AttributeCount = 6;
++		sk.Location[5] = 12; sk.Format[5] = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4; sk.Offset[5] = 44;
++		SdlVertexLayout sk_probe = sk;
++		CHECK(Sdl_Canonicalize_Layout(skinned, sk_probe) == 0 && sk_probe.AttributeCount == 6);
++		const RenderUInt32 blend3 = D3DFVF_XYZB3 | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
++		SdlVertexLayout b3_probe = sk;
++		CHECK(Sdl_Canonicalize_Layout(blend3, b3_probe) == 1 && b3_probe.AttributeCount == 5);
++	}
++
+ 	// A disabled blend is one key, whatever the factors say.
+ 	device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_DESTCOLOR);
+ 	read_states(device, states);
