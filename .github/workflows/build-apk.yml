@@ -633,7 +633,7 @@ jobs:
           grep -q "\[bar\] rect" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp"
           grep -q "Bar_Should_Show_After_Recreate" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp"
           grep -q "g_CensusTaps" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp"
-          
+
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
       # build has been skipped since v1.20 and nothing else consumed them.
