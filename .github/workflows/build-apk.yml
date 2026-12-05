@@ -147,6 +147,28 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "channel=$CHANNEL version_name=$VERSION_NAME version_code=$VERSION_CODE release_tag=$RELEASE_TAG"
 
+      # Pre-create the release tag while this commit is still main's
+      # head: GitHub refuses a tag whose workflow files differ from
+      # main's current ones (run #130 lost its publish that way when
+      # a gate commit landed mid-build). Tagging now, when they are
+      # identical, makes the publish step immune to later commits.
+      - name: Pre-create release tag (stable channel)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="$BUILD_RELEASE_TAG"
+          EXISTING="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq .object.sha 2>/dev/null || true)"
+          if [ -n "$EXISTING" ]; then
+            [ "$EXISTING" = "${{ github.sha }}" ] || { echo "::error::tag $TAG exists at $EXISTING, not ${{ github.sha }}"; exit 1; }
+            echo "tag $TAG already at ${{ github.sha }}"
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${{ github.sha }}" >/dev/null
+            echo "tag $TAG created at ${{ github.sha }}"
+          fi
+
       # Disk headroom (2026-11-24): runs #78 and #79 both died of "No space
       # left on device" on stock runners -- #78 extracting the vcpkg cache,
       # #79 compiling the frame selfcheck after a full vcpkg source rebuild.
@@ -600,6 +622,11 @@ jobs:
           grep -q "f.vertices > 65535" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Drawable/Draw/W3DFractureDraw.cpp"
           ! grep -q "DX8_FVF_SKIN, 65536" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
           ! grep -q "MAX_ADDED_TYPE_COUNT" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp"
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c37-panicguard.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c37-panicguard.patch"
+          grep -q "Entered (or loaded) with no waypoint" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp"
+          grep -q "declared = FVF_From_Declaration_Elements" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9ParRecord.cpp"
+          grep -q "g_CensusWaterRenders" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
