@@ -647,6 +647,9 @@ jobs:
           grep -q "extern unsigned long long g_CensusTaps" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp"
           if grep -rq "Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, NULL, D3DFVF" "$SRC/GeneralsMD/Code/Tests"; then echo "::error::stale 9-argument Sdl_Pipeline_Key call in Tests"; exit 1; fi
           if grep -rq "Vertex, Pixel, nullptr" "$SRC/GeneralsMD/Code/Tests"; then echo "::error::Sdl_Pipeline_Key layout argument out of position in Tests"; exit 1; fi
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c42-censusscope.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c42-censusscope.patch"
+          awk '/^namespace \{/{exit} /extern unsigned long long g_CensusTaps/{found=1} END{exit !found}' "$SRC/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
