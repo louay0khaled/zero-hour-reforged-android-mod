@@ -160,8 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$BUILD_RELEASE_TAG"
-          EXISTING="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq .object.sha 2>/dev/null || true)"
-          if [ -n "$EXISTING" ]; then
+          if EXISTING="$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq .object.sha 2>/dev/null)" && [ "${#EXISTING}" -eq 40 ]; then
             [ "$EXISTING" = "${{ github.sha }}" ] || { echo "::error::tag $TAG exists at $EXISTING, not ${{ github.sha }}"; exit 1; }
             echo "tag $TAG already at ${{ github.sha }}"
           else
