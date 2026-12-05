@@ -626,7 +626,13 @@ jobs:
           grep -q "Entered (or loaded) with no waypoint" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp"
           grep -q "declared = FVF_From_Declaration_Elements" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9ParRecord.cpp"
           grep -q "g_CensusWaterRenders" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp"
-
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c38-decllayout.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c38-decllayout.patch"
+          grep -q "Sdl_Vertex_Layout_From_Elements" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp"
+          grep -q "blend_skinned" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp"
+          grep -q "\[bar\] rect" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp"
+          grep -q "Bar_Should_Show_After_Recreate" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/InGameUI.cpp"
+          grep -q "g_CensusTaps" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp"
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
       # build has been skipped since v1.20 and nothing else consumed them.
