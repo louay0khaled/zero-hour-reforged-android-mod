@@ -641,6 +641,12 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c40-argorder.patch"
           grep -q "Vertex, nullptr, Pixel" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
           grep -q "NULL, &decl, NULL" "$SRC/GeneralsMD/Code/Tests/test_sdl_pipeline_state.cpp"
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c41-censuslink.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c41-censuslink.patch"
+          grep -q "unsigned long long g_CensusTaps = 0" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp"
+          grep -q "extern unsigned long long g_CensusTaps" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp"
+          if grep -rq "Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, NULL, D3DFVF" "$SRC/GeneralsMD/Code/Tests"; then echo "::error::stale 9-argument Sdl_Pipeline_Key call in Tests"; exit 1; fi
+          if grep -rq "Vertex, Pixel, nullptr" "$SRC/GeneralsMD/Code/Tests"; then echo "::error::Sdl_Pipeline_Key layout argument out of position in Tests"; exit 1; fi
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
