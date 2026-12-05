@@ -1,0 +1,40 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index 6d04231..e5e5c4c 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -637,10 +637,14 @@ extern unsigned long long g_Census2DImages, g_Census2DFlushes, g_Census2DTris;
+ extern unsigned long long g_CensusSortFlushes, g_CensusSortPoolEntries, g_CensusSortDirectDraws;
+ extern unsigned long long g_CensusStaticSortObjects;
+ extern unsigned long long g_CensusWaterRenders;
+-// (c38) Touch gestures the census window saw (SdlTouch): taps that
+-// reached the game, so "the units do not respond" can be told from a
+-// tap that never arrived.
+-extern unsigned long long g_CensusTaps, g_CensusDrags;
++// (c38) Touch gestures the census window saw (SdlTouch increments
++// these): taps that reached the game, so "the units do not respond"
++// can be told from a tap that never arrived.  The counters live here,
++// with the census that reads and resets them: defining them in
++// SdlTouch made posixdevice depend on sdldevice, which already
++// depends on posixdevice, and the static link dropped the defining
++// object (run #150: undefined g_CensusTaps at the rfx_game link).
++unsigned long long g_CensusTaps = 0, g_CensusDrags = 0;
+ 
+ void PosixDevice9::Log_Render_Census()
+ {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
+index 61e5e30..05f985a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
+@@ -710,8 +710,10 @@ void pushPointerGone()
+ 
+ // (c38) The render census reads these: button presses that reached
+ // the game, so a tap that never arrived can be told from an order
+-// that was given and not obeyed.
+-unsigned long long g_CensusTaps = 0, g_CensusDrags = 0;
++// that was given and not obeyed.  Defined in PosixDevice9.cpp with
++// the census that reads them (a definition here made the static
++// link drop this object; run #150).
++extern unsigned long long g_CensusTaps, g_CensusDrags;
+ 
+ void pushMouseButton(GameMessage::Type type, float x, float y)
+ {
