@@ -455,6 +455,14 @@ jobs:
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c46-fix1.patch"
           grep -A3 'target_include_directories(posixd3d9' "$SRC/GeneralsMD/Code/CMakeLists.txt" | grep -q '${WW}/WWLib ${WW}/WWMath ${WW}/WWDebug'
           grep -q '(c46-fix1)' "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          set -e
+          # (c47) DRS off by default: the opt-in and its gates are in the tree.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c47-nodrs.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c47-nodrs.patch"
+          grep -q "bool Sdl_Drs_Opted_In();" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h"
+          grep -q "gx-drs.flag" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "Sdl_Drs_Opted_In()" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
+          grep -q "drs off (c47)" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
       # build has been skipped since v1.20 and nothing else consumed them.

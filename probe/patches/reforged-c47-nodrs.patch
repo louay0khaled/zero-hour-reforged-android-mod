@@ -1,0 +1,131 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index a455a6a..7cdaf13 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -281,7 +281,11 @@ void governor_apply(SdlGpuFrame *gpu, int step, double frame_p95, double work_p9
+ 	// compose at, or a later options resize would silently apply it.
+ 	// The post tier and the particle cap still apply -- neither
+ 	// recomposes the display.
+-	if (!Sdl_Governor_Recompose_Latched())
++	// (c47) DRS off by default: without gx-drs.flag the scale lever is
++	// not written at all -- the step still evaluates and logs below,
++	// and the post tier and particle cap still apply, but the render
++	// scale stays locked at 1.00 and no recompose is ever requested.
++	if (!Sdl_Governor_Recompose_Latched() && Sdl_Drs_Opted_In())
+ 		Sdl_Set_Governor_Render_Scale(scale);
+ 	Sdl_Set_Governor_Particle_Cap(cap);
+ 	fprintf(stderr, "[governor] step %d (frame p95 %.2f ms, work p95 %.2f ms, acquire p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index 6325b86..df1393e 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -2239,14 +2239,59 @@ void Sdl_Safe_Area_Fractions(float *left, float *top, float *right, float *botto
+ // While set it stands in for the launcher's choice, and the next display
+ // mode W3DDisplay sets composes at it -- the scale is never changed under
+ // a live composition, only at the mode sets that already relayout the game.
++//
++// (c47) Dynamic resolution is OFF unless opted in.  Louay's 1.31.14 device
++// verdict: the governor's live recomposes (0.75, then 0.50) glitched the
++// picture, and the crowded-match numbers showed the frame work-bound
++// (1300-2300 draws, work p95 50-92 ms, present/wait 3-5 ms), not
++// fill-bound -- the scale bought nothing.  Without gx-drs.flag
++// (ZH_USER_DATA_DIR, then its parent -- the prof.flag pattern) the render
++// scale is locked at 1.00: the governor still evaluates and logs every
++// step, but its render-scale lever writes nothing and no recompose ever
++// runs.  Checked once: a launch-time choice, like gx-nowarmup.flag.
++bool Sdl_Drs_Opted_In()
++{
++	static int opted = -1;
++	if (opted < 0) {
++		opted = 0;
++		const char *dir = getenv("ZH_USER_DATA_DIR");
++		if (dir != NULL && *dir != '\0') {
++			char path[1024];
++			const char *suffixes[2] = { "/gx-drs.flag", "/../gx-drs.flag" };
++			for (int i = 0; i < 2; ++i) {
++				snprintf(path, sizeof(path), "%s%s", dir, suffixes[i]);
++				if (FILE *f = fopen(path, "rb")) {
++					fclose(f);
++					opted = 1;
++					break;
++				}
++			}
++		}
++		fprintf(stderr, "[governor] drs %s (c47)\n",
++			opted ? "on (gx-drs.flag): render scale may move" : "off: render scale locked at 1.00, gx-drs.flag re-enables");
++		fflush(stderr);
++	}
++	return opted != 0;
++}
++
+ static float s_governor_render_scale = -1.0f;
+ void Sdl_Set_Governor_Render_Scale(float scale)
+ {
++	// (c47) DRS off: the governor's scale lever writes nothing.
++	if (!Sdl_Drs_Opted_In()) {
++		s_governor_render_scale = -1.0f;
++		return;
++	}
+ 	s_governor_render_scale = (scale >= 0.5f && scale <= 1.0f) ? scale : -1.0f;
+ }
+ 
+ float Sdl_Render_Scale()
+ {
++	// (c47) DRS off locks the scale at full: neither the governor's
++	// lever nor a launcher/env scale may lower it without gx-drs.flag,
++	// so the startup scale is 1.00 and no mode set composes smaller.
++	if (!Sdl_Drs_Opted_In())
++		return 1.0f;
+ 	if (s_governor_render_scale >= 0.0f)
+ 		return s_governor_render_scale;
+ 	static float scale = -1.0f;
+@@ -2288,6 +2333,10 @@ float Sdl_Render_Scale()
+ static float s_scale_applied = -1.0f;
+ bool Sdl_Governor_Scale_Changed()
+ {
++	// (c47) No recompose without the opt-in, whatever the scale says:
++	// with DRS off the scale is locked at 1.00 and this never fires.
++	if (!Sdl_Drs_Opted_In())
++		return false;
+ 	const float scale = Sdl_Render_Scale();
+ 	if (s_scale_applied < 0.0f) {
+ 		s_scale_applied = scale;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 956f3c5..02f5016 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -3044,13 +3044,17 @@ void W3DDisplay::draw( void )
+ 			|| (TheGlobalData && TheGlobalData->m_loadScreenRender);
+ 		const Bool inMatch = TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+ 		if (Sdl_Governor_Scale_Changed()) {
+-			const int reason = inShellOrLoad ? 1 : !inMatch ? 2 : Sdl_Warmup_Mode() ? 3 : Sdl_Governor_Recompose_Latched() ? 4 : 0;
++			// (c47) DRS off by default: without gx-drs.flag no recompose
++			// runs at all (Sdl_Governor_Scale_Changed already never fires
++			// then -- this reason is the belt to its braces, so the
++			// setDisplayMode below stays unreachable without the opt-in).
++			const int reason = !Sdl_Drs_Opted_In() ? 5 : inShellOrLoad ? 1 : !inMatch ? 2 : Sdl_Warmup_Mode() ? 3 : Sdl_Governor_Recompose_Latched() ? 4 : 0;
+ 			if (reason != 0) {
+ 				if (Sdl_Render_Scale() != deferredScale || reason != deferredReason) {
+ 					deferredScale = Sdl_Render_Scale();
+ 					deferredReason = reason;
+ 					fprintf(stderr, "[governor] recompose deferred: scale %.2f pending (%s)\n", deferredScale,
+-						reason == 1 ? "shell or load screen" : reason == 2 ? "not in a match" : reason == 3 ? "warmup active" : "recompose latched off");
++						reason == 5 ? "drs off (c47)" : reason == 1 ? "shell or load screen" : reason == 2 ? "not in a match" : reason == 3 ? "warmup active" : "recompose latched off");
+ 					fflush(stderr);
+ 				}
+ 			} else if (nowMs - lastScaleRecompose > 5000) {
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 4d74e57..209a0dc 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -398,6 +398,10 @@ void Sdl_Set_Governor_Particle_Cap(int cap);
+ // latched off for the session (the post tier and particle cap still apply).
+ void Sdl_Governor_Recompose_Failed();
+ bool Sdl_Governor_Recompose_Latched();
++// (c47) Dynamic resolution opt-in: without gx-drs.flag the render scale
++// is locked at 1.00 and no governor recompose ever runs (the governor
++// still evaluates and logs every step).  Defined by the SDL GPU frame.
++bool Sdl_Drs_Opted_In();
+ // (c46) Warmup mode (SdlWarmupBudget.cpp): pipelines/programs are being
+ // built one per presented frame.  Declared here, with the other cross-TU
+ // Sdl_ queries, so W3DDisplay can ask without the Render include path.
