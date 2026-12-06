@@ -688,6 +688,19 @@ jobs:
           grep -q "Bar_ShowAt" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarCallback.cpp"
           grep -q "Bar_ShowAt" "$SRC/GeneralsMD/Code/GameEngine/Include/GameClient/GUICallbacks.h"
           grep -q "restoreClassicBarIfHeld" "$SRC/GeneralsMD/Code/GameEngine/Source/GameClient/LaneHud.cpp"
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c45-fixall2.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c45-fixall2.patch"
+          grep -q "Present_Blit_Plain" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "Proceed without waiting" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "A fence pile-up skips this frame" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "mark the full pass done" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "inShellOrLoad" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          grep -q "SetFVF(SHADOW_STATIC_VOLUME_FVF)" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp"
+          grep -q "as in RenderMeshVolume above" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp"
+          grep -q "checked %u decl %d user %d" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp"
+          grep -q "\[2D\]" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp"
+          grep -q "strands the game" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp"
+          grep -q "\[bar\] startNewGame tail" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp"
 
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
