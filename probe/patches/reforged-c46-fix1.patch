@@ -1,0 +1,19 @@
+diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
+index 17c27c1..b3e2412 100644
+--- a/GeneralsMD/Code/CMakeLists.txt
++++ b/GeneralsMD/Code/CMakeLists.txt
+@@ -1526,7 +1526,13 @@ if(ZH_PLATFORM_POSIX)
+     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
+   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
+   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
+-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
++    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include
++            ${WW}/WWLib ${WW}/WWMath ${WW}/WWDebug)
++  # (c46-fix1) PosixDevice9Warmup.cpp is the first posixd3d9 TU to include a
++  # WW3D2 header (dx8texman.h); those headers chain-include always.h and
++  # friends from WWLib/WWMath/WWDebug, which only ww3d2 had as PRIVATE
++  # include dirs.  Without these, CI fails at dx8texman.h:47 'always.h'.
++  # PRIVATE: no public header of posixd3d9 includes them.
+   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
+   # pass) the way the generated ones are compiled.
+   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
