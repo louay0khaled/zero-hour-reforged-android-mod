@@ -1,0 +1,3788 @@
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBarScheme.h b/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBarScheme.h
+index 0784a18..9397276 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBarScheme.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/ControlBarScheme.h
+@@ -161,6 +161,11 @@ public:
+ 	ICoord2D m_ScreenCreationRes;							///< Used to determine what screen res this will look the best on
+ 	AsciiString m_side;												///< contain what faction type this command bar was made for (used when selecting command bar by template
+ 	Bool m_controlBarPro;											///< read from ControlBarProReforged.ini, the bar every side wears
++	// (1.31.4) Button images that findImageByName could not resolve at scheme-parse time, as
++	// (name, field offset) pairs.  On device the parse-time pointers reached draw time NULL
++	// while init-time findPieces images drew, leaving every scheme pushbutton blank (the star
++	// among them); init() retries these by name, the way findPieces resolves.
++	std::vector<std::pair<AsciiString, size_t> > m_unresolvedImages;
+ 	Image *m_buttonQueueImage;								///< We'll probably want each one to have it's own image.
+ 	Image *m_rightHUDImage;										///< We'll probably want each one to have it's own right HUD image.
+ 	Color m_buildUpClockColor;								///< we can setup the color for the buildup clock if we want
+@@ -384,6 +389,8 @@ public:
+ 
+ 	void setControlBarSchemeByPlayer(Player *p);																				///< Based off the playerTemplate, pick the right scheme for the control bar
+ 	void setControlBarSchemeByPlayerTemplate( const PlayerTemplate *pt, Bool useSmall = FALSE);
++	static void parseSchemeMappedImage( INI *ini, void *instance, void *store, const void *userData );
++
+ 	void setControlBarScheme(AsciiString schemeName);																										///< SchemeName must be a valid INI entry
+ 
+ 	/** The side whose bar is on screen right now - the artwork actually being drawn, not whoever the
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/GUICallbacks.h b/GeneralsMD/Code/GameEngine/Include/GameClient/GUICallbacks.h
+index ea7ae4a..d464d89 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/GUICallbacks.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/GUICallbacks.h
+@@ -332,6 +332,15 @@ extern void ToggleControlBar( Bool immediate = TRUE );
+ extern void HideControlBar( Bool immediate = TRUE );
+ extern void ShowControlBar( Bool immediate = TRUE );
+ 
++// (c46) Named-transition wrappers for the bar: each call names the site
++// that hid or showed it and writes one [bar] line, in the style of
++// InGameUI::recreateControlBar.  Every HideControlBar site has a named
++// matching show at the corresponding transition (see ControlBarCallback.cpp
++// for the pairing table); the wrappers only name and log, they do not
++// change what Show/HideControlBar do.
++extern void Bar_ShowAt( const char *site, Bool immediate = TRUE );
++extern void Bar_HideAt( const char *site, Bool immediate = TRUE );
++
+ 
+ // Replay Controls --------------------------------------------------------------------------------
+ extern WindowMsgHandledType ReplayControlSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+index 812ee78..d91852e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+@@ -1752,7 +1752,8 @@ void GameEngine::init( int argc, char *argv[] )
+ 	initDamageTypeFlags();
+ 
+ 	TheSubsystemList->resetAll();
+-	HideControlBar();
++	// (c46) Named hide at startup; the matching show is startNewGame/match.
++	Bar_HideAt( "GameEngine::init", TRUE );
+ 
+ 	startupHeapCheck( "after", AsciiString( "resetAll" ) );
+ #if defined(_WIN32)
+@@ -4171,6 +4172,14 @@ void GameEngine::execute( void )
+ 		}
+ #endif
+ 
++		// (c46) Pump-first: drain the window's messages before the pass
++		// runs, so a tap or key lands in this pass's update instead of
++		// sitting in the queue through the whole next pass (the 4293
++		// pump below still runs after the cap wait, and the draw's
++		// entry/exit pumps in between -- the camera motion applies
++		// once per draw frame, guarded in SdlTouch).
++		serviceWindowsOS();
++
+ 		//if (TheGlobalData->m_vTune)
+ 		{
+ #ifdef PERF_TIMERS
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/System/CrashHandlerPosix.cpp b/GeneralsMD/Code/GameEngine/Source/Common/System/CrashHandlerPosix.cpp
+index 9d27980..58e947b 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/System/CrashHandlerPosix.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/System/CrashHandlerPosix.cpp
+@@ -561,10 +561,50 @@ void handleCrash( int signal, siginfo_t *info, void *context )
+ 	}
+ 	s_handlingThread = pthread_self();
+ 
++	// The first thing written is the smallest record that names the fault, straight to the
++	// already-open log descriptor: no rotation, no open, nothing that a heap or stack the
++	// fault itself damaged can take with it.  1.31.6's first device death left an empty
++	// crash file and no log line at all; with this line first, a handler that dies later
++	// still leaves the signal, the PC and the access address behind.
++	Line first;
++	{
++		uintptr_t firstPc = 0, firstLr = 0, firstSp = 0;
++		const ucontext_t *uc = (const ucontext_t *)context;
++#if defined(__APPLE__) && defined(__arm64__)
++		firstPc = uc->uc_mcontext->__ss.__pc; firstLr = uc->uc_mcontext->__ss.__lr; firstSp = uc->uc_mcontext->__ss.__sp;
++#elif defined(__linux__) && defined(__aarch64__)
++		firstPc = uc->uc_mcontext.pc; firstLr = uc->uc_mcontext.regs[30]; firstSp = uc->uc_mcontext.sp;
++#elif defined(__linux__) && defined(__x86_64__)
++		firstPc = uc->uc_mcontext.gregs[REG_RIP]; firstSp = uc->uc_mcontext.gregs[REG_RSP];
++#endif
++		first.add( "\nCRASH sig=" );
++		first.addDecimal( (uint64_t)(unsigned int)signal );
++		first.add( " pc=0x" );
++		first.addHex( firstPc, 16 );
++		first.add( " lr=0x" );
++		first.addHex( firstLr, 16 );
++		first.add( " sp=0x" );
++		first.addHex( firstSp, 16 );
++		first.add( " addr=0x" );
++		first.addHex( (uint64_t)(uintptr_t)(info ? info->si_addr : NULL), 16 );
++		first.addChar( '\n' );
++		const int firstFd = s_logFd.load();
++		if (firstFd >= 0)
++		{
++			writeAll( firstFd, first.text, first.length );
++			fsync( firstFd );
++		}
++	}
++
+ 	// The file, rotated as ReleaseCrash rotates it.
+ 	unlink( s_previousPath );
+ 	rename( s_crashPath, s_previousPath );
+ 	s_crashFd = open( s_crashPath, O_WRONLY | O_CREAT | O_TRUNC, 0644 );
++	if (s_crashFd >= 0)
++	{
++		writeAll( s_crashFd, first.text, first.length );
++		fsync( s_crashFd );
++	}
+ 
+ 	const bool mainThread = pthread_equal( pthread_self(), s_mainThread ) != 0;
+ 	Line heading;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+index b6efbc6..888330b 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarScheme.cpp
+@@ -86,6 +86,26 @@ enum{
+ 	COMMAND_BAR_SIZE_OFFSET = 0
+ };
+ 
++// (1.31.4) parseMappedImage that remembers what it could not resolve, so init() can retry by
++// name at the point findPieces proves resolution works.  The token and the field offset are
++// all the retry needs; the store is written either way, exactly as INI::parseMappedImage does.
++void ControlBarSchemeManager::parseSchemeMappedImage( INI *ini, void *instance, void *store, const void * /*userData*/ )
++{
++	const char *token = ini->getNextToken();
++	const Image *image = NULL;
++	if( TheMappedImageCollection )
++		image = TheMappedImageCollection->findImageByName( AsciiString( token ) );
++	typedef const Image* ConstImagePtr;
++	*(ConstImagePtr*)store = image;
++	if( image == NULL && instance != NULL && store != NULL )
++	{
++		ControlBarScheme *scheme = static_cast<ControlBarScheme*>( instance );
++		const size_t offset = (size_t)((const char*)store - (const char*)instance);
++		scheme->m_unresolvedImages.push_back( std::make_pair( AsciiString( token ), offset ) );
++		fprintf(stderr, "[scheme] image '%s' unresolved at parse\n", token);
++	}
++}
++
+ const FieldParse ControlBarSchemeManager::m_controlBarSchemeFieldParseTable[] = 
+ {
+ 
+@@ -93,53 +113,53 @@ const FieldParse ControlBarSchemeManager::m_controlBarSchemeFieldParseTable[] =
+ 	{ "AnimatingPart",				ControlBarSchemeManager::parseAnimatingPart,	NULL, NULL },
+ 	{ "ScreenCreationRes",		INI::parseICoord2D,						NULL, offsetof( ControlBarScheme, m_ScreenCreationRes ) },
+ 	{ "Side",									INI::parseAsciiString,				NULL, offsetof( ControlBarScheme, m_side ) },
+-	{ "QueueButtonImage",			INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_buttonQueueImage ) },
+-	{ "RightHUDImage",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_rightHUDImage ) },
++	{ "QueueButtonImage",			ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_buttonQueueImage ) },
++	{ "RightHUDImage",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_rightHUDImage ) },
+ 	{ "BuildUpClockColor",		INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_buildUpClockColor ) },
+ 	{ "ButtonBorderBuildColor",			INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_borderBuildColor ) },
+ 	{ "CommandBarBorderColor",			INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_commandBarBorderColor ) },
+ 	{ "ButtonBorderActionColor",		INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_borderActionColor ) },
+ 	{ "ButtonBorderUpgradeColor",		INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_borderUpgradeColor ) },
+ 	{ "ButtonBorderSystemColor",		INI::parseColorInt,						NULL, offsetof( ControlBarScheme, m_borderSystemColor ) },
+-	{ "OptionsButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonEnable ) },
+-	{ "OptionsButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonHightlited ) },
+-	{ "OptionsButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonPushed ) },
+-	{ "OptionsButtonDisabled",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonDisabled ) },
+-	{ "IdleWorkerButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonEnable ) },
+-	{ "IdleWorkerButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonHightlited ) },
+-	{ "IdleWorkerButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonPushed ) },
+-	{ "IdleWorkerButtonDisabled",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonDisabled ) },
+-	{ "BuddyButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonEnable ) },
+-	{ "BuddyButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonHightlited ) },
+-	{ "BuddyButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonPushed ) },
+-	{ "BuddyButtonDisabled",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonDisabled) },
+-	{ "BeaconButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonEnable ) },
+-	{ "BeaconButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonHightlited ) },
+-	{ "BeaconButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonPushed ) },
+-	{ "BeaconButtonDisabled",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonDisabled ) },
+-	{ "GenBarButtonIn",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_genBarButtonIn ) },
+-	{ "GenBarButtonOn",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_genBarButtonOn ) },
+-	{ "ToggleButtonUpIn",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpIn ) },
+-	{ "ToggleButtonUpOn",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpOn ) },
+-	{ "ToggleButtonUpPushed",		INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpPushed ) },
+-	{ "ToggleButtonDownIn",			INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownIn ) },
+-	{ "ToggleButtonDownOn", 		INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownOn ) },
+-	{ "ToggleButtonDownPushed",	INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownPushed ) },
+-
+-	{ "GeneralButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonEnable ) },
+-	{ "GeneralButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonHightlited ) },
+-	{ "GeneralButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonPushed ) },
+-	{ "GeneralButtonDisabled",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonDisabled ) },
+-
+-	{ "UAttackButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonEnable ) },
+-	{ "UAttackButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonHightlited ) },
+-	{ "UAttackButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonPushed ) },
+-
+-	{ "GenArrow",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_genArrow) },
+-
+-	{ "MinMaxButtonEnable",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonEnable ) },
+-	{ "MinMaxButtonHightlited",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonHightlited ) },
+-	{ "MinMaxButtonPushed",				INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonPushed ) },
++	{ "OptionsButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonEnable ) },
++	{ "OptionsButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonHightlited ) },
++	{ "OptionsButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonPushed ) },
++	{ "OptionsButtonDisabled",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_optionsButtonDisabled ) },
++	{ "IdleWorkerButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonEnable ) },
++	{ "IdleWorkerButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonHightlited ) },
++	{ "IdleWorkerButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonPushed ) },
++	{ "IdleWorkerButtonDisabled",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_idleWorkerButtonDisabled ) },
++	{ "BuddyButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonEnable ) },
++	{ "BuddyButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonHightlited ) },
++	{ "BuddyButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonPushed ) },
++	{ "BuddyButtonDisabled",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_buddyButtonDisabled) },
++	{ "BeaconButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonEnable ) },
++	{ "BeaconButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonHightlited ) },
++	{ "BeaconButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonPushed ) },
++	{ "BeaconButtonDisabled",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_beaconButtonDisabled ) },
++	{ "GenBarButtonIn",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_genBarButtonIn ) },
++	{ "GenBarButtonOn",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_genBarButtonOn ) },
++	{ "ToggleButtonUpIn",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpIn ) },
++	{ "ToggleButtonUpOn",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpOn ) },
++	{ "ToggleButtonUpPushed",		ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonUpPushed ) },
++	{ "ToggleButtonDownIn",			ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownIn ) },
++	{ "ToggleButtonDownOn", 		ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownOn ) },
++	{ "ToggleButtonDownPushed",	ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_toggleButtonDownPushed ) },
++
++	{ "GeneralButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonEnable ) },
++	{ "GeneralButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonHightlited ) },
++	{ "GeneralButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonPushed ) },
++	{ "GeneralButtonDisabled",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_generalButtonDisabled ) },
++
++	{ "UAttackButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonEnable ) },
++	{ "UAttackButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonHightlited ) },
++	{ "UAttackButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_uAttackButtonPushed ) },
++
++	{ "GenArrow",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_genArrow) },
++
++	{ "MinMaxButtonEnable",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonEnable ) },
++	{ "MinMaxButtonHightlited",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonHightlited ) },
++	{ "MinMaxButtonPushed",				ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_minMaxButtonPushed ) },
+ 
+ 	{ "MinMaxUL", 		INI::parseICoord2D,				NULL, offsetof( ControlBarScheme, m_minMaxUL ) },
+ 	{ "MinMaxLR", 		INI::parseICoord2D,				NULL, offsetof( ControlBarScheme, m_minMaxLR ) },
+@@ -234,13 +254,13 @@ const FieldParse ControlBarSchemeManager::m_controlBarSchemeFieldParseTable[] =
+ 	{ "TooltipImage",					INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_tooltipName ) },
+ 	{ "TalentImage",					INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_talentName ) },
+ 
+-	{ "CommandMarkerImage",		INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_commandMarkerImage) },
+-	{ "ExpBarForegroundImage",		INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_expBarForeground) },
+-	{ "PowerPurchaseImage",			INI::parseMappedImage,				NULL, offsetof( ControlBarScheme, m_powerPurchaseImage) },
+-	{ "PowerPurchaseCloseButtonEnable",			INI::parseMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonEnable ) },
+-	{ "PowerPurchaseCloseButtonHightlited",	INI::parseMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonHightlited ) },
+-	{ "PowerPurchaseCloseButtonPushed",			INI::parseMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonPushed ) },
+-	{ "PowerPurchaseCloseButtonDisabled",		INI::parseMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonDisabled ) },
++	{ "CommandMarkerImage",		ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_commandMarkerImage) },
++	{ "ExpBarForegroundImage",		ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_expBarForeground) },
++	{ "PowerPurchaseImage",			ControlBarSchemeManager::parseSchemeMappedImage,				NULL, offsetof( ControlBarScheme, m_powerPurchaseImage) },
++	{ "PowerPurchaseCloseButtonEnable",			ControlBarSchemeManager::parseSchemeMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonEnable ) },
++	{ "PowerPurchaseCloseButtonHightlited",	ControlBarSchemeManager::parseSchemeMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonHightlited ) },
++	{ "PowerPurchaseCloseButtonPushed",			ControlBarSchemeManager::parseSchemeMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonPushed ) },
++	{ "PowerPurchaseCloseButtonDisabled",		ControlBarSchemeManager::parseSchemeMappedImage,	NULL, offsetof( ControlBarScheme, m_powerPurchaseCloseButtonDisabled ) },
+ 
+ 	{ NULL,										NULL,													NULL, 0 }  // keep this last
+ 
+@@ -650,6 +670,32 @@ void ControlBarTooltipImages::find( const AsciiString& prefix )
+ 
+ void ControlBarScheme::init(void)
+ {
++	// (1.31.4) Retry the button images parse time could not resolve, before anything below
++	// hands them to the control bar.  findPieces images resolved at this same point draw on
++	// device; the parse-time pointers did not, which left the star and its sibling buttons
++	// blank over their plates.  The log names whatever stays missing, so a still-blank
++	// button after this build points at the image collection, not at resolution timing.
++	if( !m_unresolvedImages.empty() )
++	{
++		for( size_t i = 0; i < m_unresolvedImages.size(); ++i )
++		{
++			const AsciiString &name = m_unresolvedImages[i].first;
++			const size_t offset = m_unresolvedImages[i].second;
++			const Image *image = TheMappedImageCollection
++				? TheMappedImageCollection->findImageByName( name ) : NULL;
++			if( image != NULL )
++			{
++				typedef const Image* ConstImagePtr;
++				*(ConstImagePtr*)((char*)this + offset) = image;
++				fprintf(stderr, "[scheme] %s: image '%s' resolved at init\n", m_name.str(), name.str());
++			}
++			else
++			{
++				fprintf(stderr, "[scheme] %s: image '%s' still unresolved at init\n", m_name.str(), name.str());
++			}
++		}
++		m_unresolvedImages.clear();
++	}
+ 	// before anything below lays the bar out: layoutPanels fits the radar's frame from these
+ 	static const char *const traySuffixes[ TRAY_PIECE_COUNT ] =
+ 		{ "Cell", "EdgeTop", "EdgeLeft", "EdgeBottom", "CornerTopLeft", "CornerBottomLeft", "Step" };
+@@ -1106,7 +1152,7 @@ void ControlBarSchemeManager::parseImagePart(INI *ini, void *instance, void* /*s
+ 		{
+ 			{ "Position",				INI::parseICoord2D,				NULL, offsetof( ControlBarSchemeImage, m_position ) },
+ 			{ "Size",						INI::parseICoord2D,				NULL, offsetof( ControlBarSchemeImage, m_size ) },
+-      { "ImageName",			INI::parseMappedImage,		NULL, offsetof( ControlBarSchemeImage, m_image ) },
++      { "ImageName",			ControlBarSchemeManager::parseSchemeMappedImage,		NULL, offsetof( ControlBarSchemeImage, m_image ) },
+ 			{ "Layer",					INI::parseInt,						NULL, offsetof( ControlBarSchemeImage, m_layer ) },
+ 			{ NULL,							NULL,											NULL, 0 }  // keep this last
+ 		};
+@@ -1133,7 +1179,7 @@ void ControlBarSchemeManager::parseAnimatingPartImage(INI *ini, void *instance,
+ 		{
+ 			{ "Position",				INI::parseICoord2D,				NULL, offsetof( ControlBarSchemeImage, m_position ) },
+ 			{ "Size",						INI::parseICoord2D,				NULL, offsetof( ControlBarSchemeImage, m_size ) },
+-      { "ImageName",			INI::parseMappedImage,		NULL, offsetof( ControlBarSchemeImage, m_image ) },
++      { "ImageName",			ControlBarSchemeManager::parseSchemeMappedImage,		NULL, offsetof( ControlBarSchemeImage, m_image ) },
+ 			{ "Layer",					INI::parseInt,						NULL, offsetof( ControlBarSchemeImage, m_layer ) },
+ 			{ NULL,							NULL,											NULL, 0 }  // keep this last
+ 		};
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarCallback.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarCallback.cpp
+index be62bdf..b8b7100 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarCallback.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarCallback.cpp
+@@ -32,6 +32,7 @@
+ 
+ // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+ #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
++#include <stdio.h>
+ 
+ #include "Common/NameKeyGenerator.h"
+ #include "Common/Player.h"
+@@ -823,6 +824,56 @@ void HideControlBar( Bool immediate )
+ 	}  
+ }//void HideControlBar( void )
+ 
++//-------------------------------------------------------------------------------------------------
++/** (c46) Bar-visibility transitions, named: every hide has a matching
++	* show at the corresponding transition, and each writes one [bar] line
++	* in the style of InGameUI::recreateControlBar, so a bar missing from
++	* the screen can be told from a bar hidden by a named site and never
++	* put back.  The wrappers only name and log; they do not change what
++	* Show/HideControlBar do, and no signature in the tree changes.
++	*
++	* Pairing table (hide -> show):
++	*   GameEngine::init                                  -> startNewGame/match
++	*   startNewGame/shell, startNewGame/shell-final       -> startNewGame/match
++	*   startNewGame/loadscreen (load screen up)           -> endRejoinScreen, or startNewGame/match
++	*   clearGameData (back to the menus)                  -> startNewGame/match
++	*   LaneHud/keepClassicBarDown (Lane HUD holds it down)-> LaneHud/preDraw-restore
++	*   LaneWarEndScreen/results                           -> LaneWarEndScreen/new-match
++	*   createControlBar (bar is born hidden)              -> recreateControlBar (c38, untouched)
++	* Already paired and left on plain Show/Hide: CinemaDirector, CommandXlat,
++	* ScriptActions (cinematic/script hide <-> show at the same site).
++	* A full state machine (one owner holding the wanted state, transitions
++	* refused while a load screen or the end screen owns the bar) is NOT
++	* attempted here: the hides above run on different threads and in
++	* different game modes, and a central owner would have to arbitrate
++	* them all before it could be trusted. */
++//-------------------------------------------------------------------------------------------------
++static void Bar_LogTransition( const char *site, Bool showing )
++{
++	Bool hidden = TRUE;
++	if (TheWindowManager)
++	{
++		Int id = (Int)TheNameKeyGenerator->nameToKey(AsciiString("ControlBar.wnd:ControlBarParent"));
++		GameWindow *window = TheWindowManager->winGetWindowFromId(NULL, id);
++		if (window)
++			hidden = window->winIsHidden();
++	}
++	fprintf(stderr, "[bar] %s site=%s hidden=%d\n", showing ? "show" : "hide", site, (Int)hidden);
++	fflush(stderr);
++}
++
++void Bar_ShowAt( const char *site, Bool immediate )
++{
++	ShowControlBar( immediate );
++	Bar_LogTransition( site, TRUE );
++}
++
++void Bar_HideAt( const char *site, Bool immediate )
++{
++	HideControlBar( immediate );
++	Bar_LogTransition( site, FALSE );
++}
++
+ //-------------------------------------------------------------------------------------------------
+ /** Toggle the control bar on or off */
+ //-------------------------------------------------------------------------------------------------
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
+index 3e12a90..e293d83 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
+@@ -835,6 +835,15 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
+ {
+ 	if(!m_buildToolTipLayout)
+ 		return;
++	// (c46) Entry null-guard: the tooltip-rectangle probe in
++	// ControlBar.cpp passes an unchecked GadgetButtonGetData, and a
++	// portrait probe passes a NULL button -- the 1.31.3 base's own
++	// proven SIGSEGV (twice, addr ~0x39) was a NULL player deref
++	// below with a live button, and a NULL button with a NULL window
++	// has nothing to lay out at all.  A NULL button with a live
++	// window is the portrait path and still lays out.
++	if (player == NULL || (commandButton == NULL && tooltipWin == NULL))
++		return;
+ 
+ 	UnicodeString name, descrip;
+ 	UnicodeString requires = UnicodeString::TheEmptyString, requiresList;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/LaneHud.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/LaneHud.cpp
+index aaa5bd8..a85dadf 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/LaneHud.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/LaneHud.cpp
+@@ -102,6 +102,7 @@ namespace
+ 
+ 	LaneHudLayout s_layout;
+ 	Bool s_showing = FALSE;
++	Bool s_classicBarHeldDown = FALSE;	///< (c46) keepClassicBarDown hid the classic bar: only this HUD may put it back
+ 	Bool s_seated = FALSE;
+ 	Int s_team = 0, s_seat = 0;
+ 	Player *s_player = NULL;
+@@ -518,7 +519,25 @@ static void keepClassicBarDown( void )
+ 	static NameKeyType barKey = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ControlBarParent" );
+ 	GameWindow *bar = TheWindowManager->winGetWindowFromId( NULL, barKey );
+ 	if( bar != NULL && !bar->winIsHidden() )
+-		HideControlBar( TRUE );
++	{
++		s_classicBarHeldDown = TRUE;
++		Bar_HideAt( "LaneHud/keepClassicBarDown", TRUE );
++	}
++}
++
++/// the matching show to keepClassicBarDown: when the Lane HUD stops showing,
++/// the classic bar it held down comes back — but only in a live match, only
++/// if this HUD hid it, and never while the end screen owns the bar.  A bar
++/// hidden by anything else is not this HUD's to show; a match that ended
++/// just clears the flag, and clearGameData/startNewGame own that transition.
++static void restoreClassicBarIfHeld( void )
++{
++	if( !s_classicBarHeldDown )
++		return;
++	s_classicBarHeldDown = FALSE;
++	if( !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() || LaneWarEndScreen_isShowing() )
++		return;
++	Bar_ShowAt( "LaneHud/preDraw-restore", TRUE );
+ }
+ 
+ /// every plot unit's drawable shows no health bar, pips, rank or status icons: the board's pieces
+@@ -1868,6 +1887,8 @@ void LaneHud_preDraw( void )
+ 	s_garrisonIndex = -1;
+ 	if( !refreshShowing() )
+ 	{
++		// (c46) The HUD is off: put back a classic bar this HUD held down.
++		restoreClassicBarIfHeld();
+ 		dropHeld();
+ 		s_abilitiesOpen = s_upgradesOpen = s_scoreboard = FALSE;
+ 		s_clusterUnit = INVALID_ID;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/LaneWarEndScreen.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/LaneWarEndScreen.cpp
+index 40f214e..9422c31 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/LaneWarEndScreen.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/LaneWarEndScreen.cpp
+@@ -861,6 +861,13 @@ void LaneWarEndScreen_preDraw( void )
+ 		slowMotion( FALSE );
+ 	if( s_phase == LANEWAR_END_PLAYING )
+ 	{
++		// (c46) The end screen hid the bar for the results below; a phase
++		// back to PLAYING is a new match, and its bar comes back here — the
++		// matching show to that hide.  The load-screen case needs no guard:
++		// startNewGame's tail re-hides while a load screen is up, and
++		// endRejoinScreen shows it for a seat coming back.
++		if( s_barHidden && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
++			Bar_ShowAt( "LaneWarEndScreen/new-match", TRUE );
+ 		s_cameraMoved = s_resultsOpen = s_left = s_barHidden = FALSE;
+ 		s_samplesOf = 0;
+ 		return;
+@@ -910,7 +917,9 @@ void LaneWarEndScreen_preDraw( void )
+ 	{
+ 		// a watcher's bar (minimap, standings, portrait) would stand over the result and the cards
+ 		s_barHidden = TRUE;
+-		HideControlBar();
++		// (c46) Named hide; the matching show is LaneWarEndScreen/new-match
++		// when a new match starts, or startNewGame/match via clearGameData.
++		Bar_HideAt( "LaneWarEndScreen/results", TRUE );
+ 	}
+ 	if( s_samplesOf == s_endFrame )
+ 		return;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
+index c2af1d5..c96fb09 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
+@@ -1661,6 +1661,8 @@ void AIInternalMoveToState::loadPostProcess( void )
+ Bool AIInternalMoveToState::getAdjustsDestination() const 
+ { 
+ 	const Object *obj = getMachineOwner();
++	if (obj == NULL)
++		return false;
+ 	if (obj->testStatus(OBJECT_STATUS_PARACHUTING))
+ 		return false;
+ 
+@@ -1678,7 +1680,9 @@ Bool AIInternalMoveToState::getAdjustsDestination() const
+ Bool AIInternalMoveToState::computePath()
+ {
+ 	Object *obj = getMachineOwner();
+-	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return false;
+ 
+ 	m_waitingForPath = true;
+ 	ai->requestPath(&m_goalPosition, getAdjustsDestination());
+@@ -1694,7 +1698,9 @@ StateReturnType AIInternalMoveToState::onEnter()
+ {
+ 	m_ambientPlayingHandle = AHSV_Error;
+ 	Object *obj = getMachineOwner();
+-	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return STATE_FAILURE;
+ 	m_waitingForPath = ai->isWaitingForPath();
+ 
+ 	if( obj->testStatus( OBJECT_STATUS_IMMOBILE ) )
+@@ -1814,7 +1820,9 @@ void AIInternalMoveToState::startMoveSound(void)
+ void AIInternalMoveToState::onExit( StateExitType status )
+ {
+ 	Object *obj = getMachineOwner();
+-	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return;
+ 
+ 	// stop ambient sound associated with movement
+ 	TheAudio->removeAudioEvent( m_ambientPlayingHandle );
+@@ -1845,7 +1853,9 @@ StateReturnType AIInternalMoveToState::update()
+ {
+ 
+ 	Object *obj = getMachineOwner();
+-	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return STATE_FAILURE;
+ 
+ 	//Kris: 7/01/03 (Temporary debug hook for units not being able to leave maps)
+ 	Bool blah = FALSE;
+@@ -4585,6 +4595,10 @@ void AIMoveAndDeleteState::onExit( StateExitType status )
+ //----------------------------------------------------------------------------------------------------------
+ const Waypoint * AIFollowWaypointPathState::getNextWaypoint(void)
+ {
++	// (c46) A state with no current waypoint has no next one: the
++	// callers below treat NULL as path-end.
++	if (m_currentWaypoint == NULL)
++		return NULL;
+ #ifdef ALLOW_BACKTRACK
+ 	Int linkCount = m_currentWaypoint->getNumLinks();
+ 	Int which = GameLogicRandomValue( 0, linkCount-1 );
+@@ -4624,6 +4638,9 @@ const Waypoint * AIFollowWaypointPathState::getNextWaypoint(void)
+ //----------------------------------------------------------------------------------------------------------
+ Bool AIFollowWaypointPathState::hasNextWaypoint(void)
+ {
++	// (c46) No current waypoint, no next one.
++	if (m_currentWaypoint == NULL)
++		return false;
+ #ifdef ALLOW_BACKTRACK
+ 	return m_currentWaypoint->getNumLinks()>0;
+ #else 
+@@ -4657,6 +4674,8 @@ Real AIFollowWaypointPathState::calcExtraPathDistance(void)
+ 		if (linkCount == 0) return extra;
+ 		Int which = 0;
+ 		const Waypoint *nextWay = curWay->getLink( which );
++		if (nextWay == NULL)
++			return extra;
+ 		Coord2D delta;
+ 		delta.x = nextWay->getLocation()->x - curWay->getLocation()->x;
+ 		delta.y = nextWay->getLocation()->y - curWay->getLocation()->y;
+@@ -4922,7 +4941,8 @@ void AIFollowWaypointPathState::onExit( StateExitType status )
+ 	AIInternalMoveToState::onExit( status );
+ 
+ 	// turn off precision-z-pos when we exit, just in case.
+-	AIUpdateInterface *ai = getMachineOwner()->getAI();
++	Object *obj = getMachineOwner();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
+ 	if (ai && ai->getCurLocomotor()) {
+ 		ai->getCurLocomotor()->setUsePreciseZPos(false);
+ 		ai->getCurLocomotor()->setUltraAccurate(false);
+@@ -4937,7 +4957,9 @@ StateReturnType AIFollowWaypointPathState::update()
+ 		return STATE_CONTINUE;
+ 	}
+ 	Object *obj = getMachineOwner();
+- 	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return STATE_FAILURE;
+ 
+ 
+ 	getMachine()->setGoalPosition(m_currentWaypoint->getLocation());
+@@ -4962,6 +4984,12 @@ StateReturnType AIFollowWaypointPathState::update()
+ 			m_appendGoalPosition = false; // just did it.
+ 		}
+ 	}
++	// A teamless object has no team waypoint to follow; fail the state
++	// instead of dereferencing a NULL team. getControllingPlayer() is
++	// likewise NULL for teamless objects (see the skirmish block below).
++	if (m_moveAsGroup && obj->getTeam() == NULL) {
++		return STATE_FAILURE;
++	}
+ 	if (m_moveAsGroup && m_currentWaypoint != obj->getTeam()->getCurrentWaypoint()) {
+ 		m_priorWaypoint = m_currentWaypoint;
+ 		m_currentWaypoint = obj->getTeam()->getCurrentWaypoint();
+@@ -4992,9 +5020,13 @@ StateReturnType AIFollowWaypointPathState::update()
+ 	// see if we're moving as a group, and then if our team is owned by an AI Skirmish player. 
+ 	// If it is, then we compute the group centroid, and see if it is within some distance of the 
+ 	if (m_moveAsGroup) {
+-		if (obj->getControllingPlayer()->isSkirmishAIPlayer()) {
++		if (obj->getControllingPlayer() != NULL && obj->getControllingPlayer()->isSkirmishAIPlayer()) {
+ 			Team *team = obj->getTeam();
+-			AIGroup *group = TheAI->createGroup();
++			if (team == NULL)
++				return STATE_FAILURE;
++			AIGroup *group = (TheAI != NULL) ? TheAI->createGroup() : NULL;
++			if (group == NULL)
++				return STATE_FAILURE;
+ 			team->getTeamAsAIGroup(group);
+ 
+ 			Coord3D pos;
+@@ -5019,7 +5051,9 @@ StateReturnType AIFollowWaypointPathState::update()
+ 
+ 		//LORENZEN ADDED LORENZEN ADDED LORENZEN ADDED 
+ 		Object *obj = getMachineOwner();
+-		AIUpdateInterface *ai = obj->getAI();
++		AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++		if (obj == NULL || ai == NULL)
++			return STATE_FAILURE;
+ 		if ( m_priorWaypoint )
+ 			ai->setPriorWaypointID( m_priorWaypoint->getID() );
+ 		if ( m_currentWaypoint )
+@@ -5035,7 +5069,9 @@ StateReturnType AIFollowWaypointPathState::update()
+ 			return STATE_SUCCESS;
+ 		}
+ 		if (m_moveAsGroup) {
+-			obj->getTeam()->setCurrentWaypoint(m_currentWaypoint);
++			Team *team = obj->getTeam();
++			if (team != NULL)
++				team->setCurrentWaypoint(m_currentWaypoint);
+ 		} 
+ 		
+ 		computeGoal(false);
+@@ -5612,7 +5648,9 @@ StateReturnType AIPanicState::onEnter()
+ 	m_currentWaypoint = ((AIStateMachine *)getMachine())->getGoalWaypoint();
+ 
+ 	Object *obj = getMachineOwner();
+-	AIUpdateInterface *ai = obj->getAI();
++	AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++	if (obj == NULL || ai == NULL)
++		return STATE_FAILURE;
+ 	if (m_currentWaypoint == NULL)
+ 		return STATE_FAILURE;
+ 	// set initial movement goal
+@@ -5645,11 +5683,11 @@ StateReturnType AIPanicState::update()
+ 	StateReturnType status = AIInternalMoveToState::update();
+ 
+ 	Object *obj = getMachineOwner();
+-	if (obj->isKindOf(KINDOF_CAN_BE_REPULSED)) {
++	if (obj != NULL && obj->isKindOf(KINDOF_CAN_BE_REPULSED)) {
+ 		m_timer--;
+ 		if (m_timer<0) {
+ 			m_timer = m_waitFrames;
+-			Object* enemy = TheAI->findClosestRepulsor(getMachineOwner(), obj->getVisionRange());
++			Object* enemy = TheAI->findClosestRepulsor(obj, obj->getVisionRange());
+ 			if (enemy) {
+ 				return STATE_FAILURE;
+ 			}
+@@ -5660,7 +5698,9 @@ StateReturnType AIPanicState::update()
+ 	if (status == STATE_SUCCESS)
+ 	{
+ 		Object *obj = getMachineOwner();
+-		AIUpdateInterface *ai = obj->getAI();
++		AIUpdateInterface *ai = obj ? obj->getAI() : NULL;
++		if (obj == NULL || ai == NULL)
++			return STATE_FAILURE;
+ 
+ 		m_currentWaypoint = getNextWaypoint();
+ 		// if there are no links from this waypoint, we're done
+@@ -5690,7 +5730,8 @@ StateReturnType AIPanicState::update()
+ void AIPanicState::onExit( StateExitType status )
+ {
+ 	Object *obj = getMachineOwner();
+-	obj->clearModelConditionState(MODELCONDITION_PANICKING);
++	if (obj != NULL)
++		obj->clearModelConditionState(MODELCONDITION_PANICKING);
+ 	AIInternalMoveToState::onExit( status );
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp
+index 3a0509d..0d71f86 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/PartitionManager.cpp
+@@ -4987,7 +4987,10 @@ SimpleObjectIterator *PartitionManager::iterateAllObjects(PartitionFilter **filt
+ 	{
+ 		nextMod = mod->getNext();
+ 		Object *obj = mod->getObject();
+-		if (obj && filtersAllow(filters, obj))
++		// (c46) Skip objects already destroyed: destroyObject() only marks them
++		// and queues the free for processDestroyList, so a snapshot taken
++		// here can still name them; hand callers live objects only.
++		if (obj && !obj->isDestroyed() && filtersAllow(filters, obj))
+ 		{
+ 			iter->insert( obj );
+ 		}
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/SimpleObjectIterator.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/SimpleObjectIterator.cpp
+index 6b19b72..6a7f45e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/SimpleObjectIterator.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/SimpleObjectIterator.cpp
+@@ -121,10 +121,23 @@ Object *SimpleObjectIterator::nextWithNumeric(Real *num)
+ 
+ 	if (m_curClump)
+ 	{
+-		obj = m_curClump->m_obj;
+-		if (num)
+-			*num = m_curClump->m_numeric;
+-		m_curClump = m_curClump->m_nextClump;
++		// (c46) Skip objects killed after the query filled the iterator, as the
++		// ObjectIterator contract in ObjectIter.h promises: destruction is
++		// deferred (GameLogic::destroyObject only marks OBJECT_STATUS_DESTROYED
++		// and queues the free for processDestroyList), so testing the flag on
++		// a snapshot pointer is safe. Only live objects are handed out.
++		while (m_curClump)
++		{
++			Clump *clump = m_curClump;
++			m_curClump = m_curClump->m_nextClump;
++			if (clump->m_obj != NULL && !clump->m_obj->isDestroyed())
++			{
++				obj = clump->m_obj;
++				if (num)
++					*num = clump->m_numeric;
++				break;
++			}
++		}
+ 	}
+ 		
+ 	return obj;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+index 2274156..e75da55 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+@@ -1183,7 +1183,8 @@ void GameLogic::endRejoinScreen( void )
+ 		return;
+ 	deleteLoadScreen();
+ 	TheWritableGlobalData->m_loadScreenRender = FALSE;
+-	ShowControlBar(FALSE);
++	// (c46) The matching show to startNewGame/loadscreen's hide below.
++	Bar_ShowAt( "endRejoinScreen", FALSE );
+ }
+ 
+ // ------------------------------------------------------------------------------------------------
+@@ -1839,7 +1840,13 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
+ 				file.registerParser( AsciiString("PlayerScriptsList"), AsciiString::TheEmptyString, ScriptList::ParseScriptsDataChunk );
+ 				if (!file.parse(NULL)) {
+ 					DEBUG_LOG(("ERROR - Unable to read in multiplayer scripts.\n"));
+-					return;
++					// (c46) Do not return with the load screen still up
++					// and the bar hidden: a bare return strands the game
++					// on the load screen with no error UI and no way back.
++					// The existing corrupt-start path (update's catch)
++					// takes the load screen down and returns to the
++					// menus with a message, exactly as for a corrupt map.
++					throw ERROR_CORRUPT_FILE_FORMAT;
+ 				}
+ 				ScriptList *scripts[MAX_PLAYER_COUNT];
+ 				Int count = ScriptList::getReadScripts(scripts);
+@@ -2607,6 +2614,12 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
+ 
+ 	if(m_gameMode == GAME_SHELL)
+ 	{
++		// (c46) One line: whether the menu was pushed or brought
++		// forward, and how many screens the shell holds.
++		fprintf(stderr, "[shell] startNewGame mode=%d screens=%d %s\n",
++			(Int)m_gameMode, (Int)TheShell->getScreenCount(),
++			TheShell->getScreenCount() == 0 ? "push MainMenu" : "bringForward top");
++		fflush(stderr);
+ 		if(TheShell->getScreenCount() == 0)
+ 			TheShell->push( AsciiString("Menus/MainMenu.wnd") );
+ 		else if (TheShell->top())
+@@ -2614,7 +2627,8 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
+ 			TheShell->top()->hide(FALSE);
+ 			TheShell->top()->bringForward();
+ 		}
+-		HideControlBar();
++		// (c46) Named hide; the matching show is startNewGame/match below.
++		Bar_HideAt( "startNewGame/shell", TRUE );
+ 	}
+ 	else
+ 	{
+@@ -2691,17 +2705,29 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
+ 	//
+ 	TheControlBar->initSpecialPowershortcutBar(ThePlayerList->getLocalPlayer());
+ 
++	// (c46) Diagnostic: the tail's decision, so a future log proves
++	// whether a match entry showed the bar or never reached the tail.
++	fprintf(stderr, "[bar] startNewGame tail mode=%d loadScreen=%p rejoin=%d\n",
++		(Int)m_gameMode, (void*)m_loadScreen,
++		(Int)(TheNetwork && TheNetwork->isRejoining()));
++	fflush(stderr);
+ 	if(m_gameMode == GAME_SHELL)
+ 	{
+-		HideControlBar();
++		// (c46) Named hide; the matching show is startNewGame/match below.
++		Bar_HideAt( "startNewGame/shell-final", TRUE );
+ 	}
+ 	else if(m_loadScreen)
+ 	{
+-		HideControlBar(TRUE);		// a seat coming back: the bar comes up with the game view (endRejoinScreen)
++		// (c46) Named hide while the load screen is up; the matching show
++		// is endRejoinScreen for a seat coming back, or startNewGame/match
++		// once the load screen is gone.
++		Bar_HideAt( "startNewGame/loadscreen", TRUE );		// a seat coming back: the bar comes up with the game view (endRejoinScreen)
+ 	}
+ 	else
+ 	{
+-		ShowControlBar(FALSE);
++		// (c46) The load-screen -> match transition: the bar comes up only
++		// once m_loadScreen is NULL, which this else branch guarantees.
++		Bar_ShowAt( "startNewGame/match", FALSE );
+ 	}
+ 
+ #ifdef DO_UNIT_TIMINGS
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp
+index 576adf9..42fb76a 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogicDispatch.cpp
+@@ -482,7 +482,9 @@ void GameLogic::clearGameData( Bool showScoreScreen )
+ 		TheGameEngine->setQuitting(TRUE);
+ 	}
+ 
+-	HideControlBar();
++	// (c46) Named hide on the way back to the menus; the matching show is
++	// startNewGame/match at the next match start.
++	Bar_HideAt( "clearGameData", TRUE );
+ 	closeWindows();
+ 
+ 	TheMouse->setVisibility(TRUE);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/SdlDevice/GameClient/SdlTouch.h b/GeneralsMD/Code/GameEngineDevice/Include/SdlDevice/GameClient/SdlTouch.h
+index caa5150..df738f2 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/SdlDevice/GameClient/SdlTouch.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/SdlDevice/GameClient/SdlTouch.h
+@@ -14,3 +14,18 @@ union SDL_Event;
+ 
+ void SdlTouch_handleEvent(SDL_Window *window, const SDL_Event &event);
+ void SdlTouch_applyPendingCameraMotion();
++
++// (c46) The next draw frame: W3DDisplay::draw calls this at its entry,
++// and the camera motion applies once per draw frame (see
++// SdlTouch_applyPendingCameraMotion in SdlTouch.cpp).  The pump runs
++// several times per frame now, and a second application in the same
++// frame would double the pan velocity the coasting phase integrates.
++void SdlTouch_noteDrawFrame();
++
++// (c46) Input census, read by the pump's [input] line: button presses
++// that reached the game, selection drags begun, and the raw finger
++// events the pump drained.  Defined in SdlTouch.cpp at global scope,
++// outside its anonymous namespace -- an extern inside an anonymous
++// namespace has internal linkage and never links (c41/c42).
++extern unsigned long long g_CensusTaps, g_CensusDrags;
++extern unsigned long long g_CensusFingerDown, g_CensusFingerMotion, g_CensusFingerUp;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index 467b139..bdd05fb 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -632,6 +632,15 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 	static_assert(offsetof(D3DGAMMARAMP, green) == 512 && offsetof(D3DGAMMARAMP, blue) == 1024,
+ 		"D3DGAMMARAMP is the three ramps back to back, as SdlGpuFrame::Present reads it");
+ 	++PresentCount;
++	// (c46) Water census, every 120 presents: recorded water draws
++	// and primitives since the last line, so a sea that never records
++	// reads 0 instead of hiding behind the draw count.
++	if (PresentCount % 120 == 0) {
++		fprintf(stderr, "[census] present %u: water recorded %llu prims %llu\n",
++			PresentCount, (unsigned long long)CensusWater, (unsigned long long)CensusWaterPrims);
++		fflush(stderr);
++		CensusWater = CensusWaterPrims = 0;
++	}
+ 	Dump_Frame_If_Asked();
+ 	if (Sdl_Creation_Log_Asked()) {
+ 		// Every frame over 50 ms, beside the creation log's lines, to line them up.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 987a03b..86e96d6 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -280,6 +280,21 @@ public:
+ 	bool Terrain_Lighting_Receives(int pixelProgram, const struct SdlTarget &target) const;
+ 	void Build_Terrain_Light_View(struct SdlEnginePixelConstants &constants) const;
+ 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
++	/// (c46) Load-time warm-up (Platform/RenderWarmup.h), menu-first:
++	/// discard the recorded frame without presenting or feeding the
++	/// governor, sweep the managed textures into the mirror under a time
++	/// budget, build the present pipelines one build per presented frame,
++	/// and report the caches' built counts and the [pipeline] census.
++	/// Set_Mode turns the pass on/off (off also resets the per-frame
++	/// build budget); Fence_Busy says the in-flight cap is hit and its
++	/// oldest fence is still unsignalled (skip the step, never wait).
++	void Warmup_Discard_Frame();
++	unsigned Warmup_Sweep_Textures(double budget_ms, double &spent_ms);
++	bool Warmup_Present_Pipelines();
++	void Warmup_Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) const;
++	void Warmup_Pipeline_Stats(unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms) const;
++	bool Warmup_Fence_Busy() const;
++	void Warmup_Set_Mode(bool warmup);
+ 	/// Draws recorded on the GPU, and the draws refused, by reason.
+ 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
+ 	const std::map<std::string, unsigned int> & Draw_Refusals() const { return DrawRefusals; }
+@@ -506,7 +521,7 @@ protected:
+ 	/// Records a fixed-function draw on the GPU: the state resolved, the GPU copies brought up to date, and
+ 	/// what can still change staged.  Headless, nothing.
+ 	RenderResult Gpu_Draw(const DrawCall &call);
+-	void Refuse_Draw(const std::string &reason);
++	bool Refuse_Draw(const std::string &reason);	///< true on the reason's first occurrence
+ 	/// The current render target and depth-stencil as the frame's target (A3d).  False, with the reason,
+ 	/// for what cannot be drawn into.
+ 	bool Resolve_Target(struct SdlTarget &target, std::string &refusal);
+@@ -557,6 +572,15 @@ protected:
+ 	SdlResourceMirrors *Mirrors;
+ 	unsigned int DrawsRecorded;
+ 	unsigned int PresentCount;
++	// (c46) Water census (diagnostic only): recorded water draws and
++	// their primitives since the last census line.  The increment's
++	// predicate is wider than the snapshot gate below (water_draw):
++	// the classic trapezoid/river and foam draws are water too, and
++	// counting only the modern pair left the census at 0 on maps
++	// whose sea is classic.  water_draw itself stays modern-only --
++	// it also gates Prepare_Water_Snapshot and the scene-colour/depth
++	// binding, which the classic path must not trigger.
++	uint64_t CensusWater = 0, CensusWaterPrims = 0;
+ 	std::map<std::string, unsigned int> DrawRefusals;
+ 	std::map<std::string, unsigned int> EngineProgramDraws;	///< draws recorded with a transcribed half, by its name (A3e)
+ 	RenderWindow Window;				///< null under -headless
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+index 7f00ad4..7785a8b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+@@ -650,13 +650,20 @@ static bool is_dynamic(IDirect3DIndexBuffer9 *buffer)
+ 	return buffer->GetDesc(&desc) == D3D_OK && (desc.Usage & D3DUSAGE_DYNAMIC) != 0;
+ }
+ 
+-void PosixDevice9::Refuse_Draw(const std::string &reason)
++bool PosixDevice9::Refuse_Draw(const std::string &reason)
+ {
+ 	if (SunActive) SunFailed = true;
+-	unsigned int &count = DrawRefusals[reason];
++	// (c46) Pretransformed (2D/UI) refusals carry a " [2D]" suffix, so
++	// the census tells a UI collapse from a scene collapse: the reason
++	// string is the aggregation key, so the suffix splits it.  FVF is
++	// this draw's format here (SetFVF ran before the draw).
++	const std::string tagged = reason + ((FVF & D3DFVF_XYZRHW) != 0 ? " [2D]" : "");
++	unsigned int &count = DrawRefusals[tagged];
+ 	if (count++ == 0) {
+-		fprintf(stderr, "PosixDevice9: a draw refused: %s\n", reason.c_str());
++		fprintf(stderr, "PosixDevice9: a draw refused: %s\n", tagged.c_str());
++		return true;
+ 	}
++	return false;
+ }
+ 
+ // A development aid until A3d's capture: ZH_GPU_TRACE="1024x1024" prints the state of each draw whose
+@@ -1186,8 +1193,36 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 			}
+ 		}
+ 	}
++	// (c46) First-refusal detail line, in the shape log-verdict.py's
++	// REFUSED_DRAW regex parses (FVF/stride/prims/sun/static first, in
++	// that order), with the checked stride, declaration/user flags and
++	// sampler counts appended: the checked stride is the one the
++	// stride check compared (a user-pointer draw's own stride, else
++	// the stream's), not the stream's alone -- a UP draw's 20/28 bytes
++	// used to print as the stream's 44, which hid the real pair.
++	// "static" is 0 here: this base has no static-sun-shadow-active
++	// flag to report; the field stays so the regex still matches.
++	auto refuse_detail = [&]() {
++		fprintf(stderr, "PosixDevice9:   refused draw: FVF 0x%x stride %u prims %u sun %d static %d checked %u decl %d user %d pixslots %u vtxslots %u\n",
++			(unsigned)FVF, StreamStrides[0], call.PrimitiveCount,
++			SunActive ? 1 : 0, 0,
++			call.UserVertices != NULL ? call.UserStride : StreamStrides[0],
++			DeclarationIsCurrent ? 1 : 0, call.UserVertices != NULL ? 1 : 0,
++			pixel_program->SamplerSlots, vertex_program->SamplerSlots);
++		fflush(stderr);
++	};
+ 	if (vertex_program->Shader == NULL || pixel_program->Shader == NULL) {
+-		Refuse_Draw(vertex_program->Shader == NULL ? "a vertex program refused" : "a pixel program refused");
++		// (c46) A deferred program is not a refusal: the frame's one
++		// build was spent, and the next presented frame retries it.
++		// The reason names it distinctly, so the log tells a warm-up
++		// deferral from a real refusal.
++		if (vertex_program->Deferred || pixel_program->Deferred) {
++			if (Refuse_Draw("warmup deferred: a program build is spent this frame"))
++				refuse_detail();
++			return D3D_OK;
++		}
++		if (Refuse_Draw(vertex_program->Shader == NULL ? "a vertex program refused" : "a pixel program refused"))
++			refuse_detail();
+ 		return D3D_OK;
+ 	}
+ 	if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS)
+@@ -1195,7 +1230,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 	if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS) retry_without_foam();
+ 	if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS
+ 		|| vertex_program->SamplerSlots > (fft_water ? 5u : 0u)) {
+-		Refuse_Draw("more sampler slots than a draw binds");
++		if (Refuse_Draw("more sampler slots than a draw binds"))
++			refuse_detail();
+ 		return D3D_OK;
+ 	}
+ 	const bool modern_water_pixel=pixel_engine==ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine==ENGINE_SHADER_WATER_RIVER;
+@@ -1204,7 +1240,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		if (!retry_without_foam()) retry_without_sun("receiver uniform layout");
+ 	if(!pixel_program->Shader || !Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
+ 		vertex_program->UniformBuffers,pixel_program->UniformBuffers)) {
+-		Refuse_Draw("uniform blocks without an explicit draw binding");
++		if (Refuse_Draw("uniform blocks without an explicit draw binding"))
++			refuse_detail();
+ 		return D3D_OK;
+ 	}
+ 
+@@ -1311,7 +1348,15 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 	}
+ 	phases.Mark("pipeline");
+ 	if (draw.Pipeline == NULL) {
+-		Refuse_Draw("the GPU refused a pipeline");
++		// (c46) A deferred pipeline is not a refusal: the frame's one
++		// build was spent, and the next presented frame retries it.
++		if (Pipelines->Deferred()) {
++			if (Refuse_Draw("warmup deferred: a pipeline build is spent this frame"))
++				refuse_detail();
++			return D3D_OK;
++		}
++		if (Refuse_Draw("the GPU refused a pipeline"))
++			refuse_detail();
+ 		return D3D_OK;
+ 	}
+ 
+@@ -1325,7 +1370,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		return D3DERR_INVALIDCALL;
+ 	}
+ 	if (stride != layout.Stride) {
+-		Refuse_Draw("a stream stride that is not the FVF's");
++		if (Refuse_Draw("a stream stride that is not the FVF's"))
++			refuse_detail();
+ 		return D3D_OK;
+ 	}
+ 	const bool fan = call.Type == D3DPT_TRIANGLEFAN;
+@@ -1807,6 +1853,15 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		&& draw.PixelWaterConstantsSize[2] == 0
+ 		&& draw.InstanceCount <= 1;
+ 	Gpu->Record_Draw(draw);
++	// (c46) Water census: every recorded water draw, modern or
++	// classic or foam (see the header note).  water_draw below stays
++	// modern-only; this count is the census only.
++	if (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER
++		|| pixel_engine == ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_CLASSIC_RIVER
++		|| pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID_FOAM) {
++		++CensusWater;
++		CensusWaterPrims += reads / 3;
++	}
+ 	if (combiner.ShadowReceiving) {
+ 		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers;
+ 		else ++SunGroundReceivers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index d0c0d98..a455a6a 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -49,6 +49,7 @@
+ #include "SdlGpuFrame.h"
+ #include "SdlPostTier.h"
+ #include "SdlQualityGovernor.h"
++#include "SdlWarmupBudget.h"
+ #include "dx11runtime.h"
+ 
+ // GameEngine.cpp: the logic tick's recent mean cost, so a governor window
+@@ -135,10 +136,11 @@ struct BenchState
+ 	double FlushMs[CAP];
+ 	double PresentMs[CAP];
+ 	double WaitMs[CAP];
++	bool Warmup[CAP];	///< the frame was recorded while warmup was active (c46: excluded from governor windows, not from [bench])
+ 	unsigned int Head;
+ 	unsigned int SinceEmit;
+ 	unsigned long long Total;
+-	BenchState() : Head(0), SinceEmit(0), Total(0) {}
++	BenchState() : Head(0), SinceEmit(0), Total(0), Warmup() {}
+ };
+ 
+ BenchState &bench_state()
+@@ -178,6 +180,31 @@ double bench_mean(const double *series, unsigned int head, unsigned int count)
+ 	return sum / count;
+ }
+ 
++// (c46) The p95 of one series over a governor window's usable frames:
++// a frame counts only when its interval is at most 250 ms and it was
++// not recorded while warmup was active.  A hitch frame (a load, a
++// compile, a mode change) and a warmup frame would both poison the
++// window's p95 -- the governor would step down on a scene that was
++// never over budget.  False when fewer than 30 usable frames are in
++// the window: the caller skips the evaluation instead of judging on
++// a handful.
++bool bench_p95_usable(const double *series, const BenchState &b, unsigned int count, double &p95)
++{
++	std::vector<double> values;
++	values.reserve(count);
++	for (unsigned int i = 0; i < count; ++i) {
++		const unsigned int idx = (b.Head + BenchState::CAP - count + i) % BenchState::CAP;
++		if (b.Frame[idx] > 250.0 || b.Warmup[idx])
++			continue;
++		values.push_back(series[idx]);
++	}
++	if (values.size() < 30)
++		return false;
++	std::sort(values.begin(), values.end());
++	p95 = values[std::min(values.size() - 1, (size_t)(values.size() * 0.95))];
++	return true;
++}
++
+ void bench_emit()
+ {
+ 	BenchState &b = bench_state();
+@@ -198,56 +225,67 @@ void bench_emit()
+ 	b.SinceEmit = 0;
+ }
+ 
+-// The quality governor (SdlQualityGovernor.h): every 300 presented frames,
+-// the window's work p95 is set against the panel's refresh budget and the
+-// step moves if the frame will not fit -- post tier first, then the render
+-// scale the next display mode composes at.  ZH_GOVERNOR=off stands it down.
++// The quality governor (SdlQualityGovernor.h): every two seconds of wall
++// clock, the window's frame p95 is set against the panel's refresh budget
++// and the step moves if the frame will not fit -- post tier first, then
++// the render scale the next display mode composes at.  ZH_GOVERNOR=off
++// stands it down.  (c46) The cadence is wall clock, not a frame count:
++// at 30 fps a 300-frame window is 10s of history, at 120 it is 2.5s --
++// the same step would mean different scenes.
+ struct GovernorState
+ {
+ 	SdlQualityGovernor::State decision;
+ 	int applied_step;
+-	unsigned int since_eval;
++	double last_eval_ms;			///< wall clock of the last completed evaluation
++	unsigned long long last_eval_total;	///< BenchState.Total at that evaluation
+ 	bool off;
+-	GovernorState() : decision(SdlQualityGovernor::Initial_State()), applied_step(0), since_eval(0), off(false)
++	GovernorState() : decision(SdlQualityGovernor::Initial_State()), applied_step(0), last_eval_ms(0.0), last_eval_total(0), off(false)
+ 	{
+ 		const char *env = getenv("ZH_GOVERNOR");
+ 		off = env != NULL && strcmp(env, "off") == 0;
+ 	}
+ };
+ 
+-void governor_apply(SdlGpuFrame *gpu, int step, double work_p95, double budget)
++void governor_apply(SdlGpuFrame *gpu, int step, double frame_p95, double work_p95, double acquire_p95, double budget)
+ {
+ 	if (gpu == NULL)
+ 		return;
++	int tier = -1;
++	float scale = -1.0f;
++	int cap = 0;
+ 	switch (step) {
+ 	case SdlQualityGovernor::STEP_FULL:
+-		gpu->Set_Post_Tier_Override(-1);
+-		Sdl_Set_Governor_Render_Scale(-1.0f);
+-		Sdl_Set_Governor_Particle_Cap(0);
+ 		break;
+ 	case SdlQualityGovernor::STEP_POST_REDUCED:
+-		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_REDUCED);
+-		Sdl_Set_Governor_Render_Scale(-1.0f);
+-		Sdl_Set_Governor_Particle_Cap(0);
++		tier = SdlPostTier::TIER_REDUCED;
+ 		break;
+ 	case SdlQualityGovernor::STEP_POST_OFF:
+-		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
+-		Sdl_Set_Governor_Render_Scale(-1.0f);
+-		Sdl_Set_Governor_Particle_Cap(1500);
++		tier = SdlPostTier::TIER_OFF;
++		cap = 1500;
+ 		break;
+ 	case SdlQualityGovernor::STEP_RENDER_75:
+-		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
+-		Sdl_Set_Governor_Render_Scale(0.75f);
+-		Sdl_Set_Governor_Particle_Cap(800);
++		tier = SdlPostTier::TIER_OFF;
++		scale = 0.75f;
++		cap = 800;
+ 		break;
+ 	default:
+-		gpu->Set_Post_Tier_Override(SdlPostTier::TIER_OFF);
+-		Sdl_Set_Governor_Render_Scale(0.5f);
+-		Sdl_Set_Governor_Particle_Cap(400);
++		tier = SdlPostTier::TIER_OFF;
++		scale = 0.5f;
++		cap = 400;
+ 		break;
+ 	}
+-	fprintf(stderr, "[governor] step %d (work p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
+-		step, work_p95, budget, (double)TheBenchLogicTickMeanMS);
++	gpu->Set_Post_Tier_Override(tier);
++	// (c46) A recompose that ever failed latches the render scale off
++	// for the session (reverted to full by the failure path): the
++	// governor must not re-request a scale the display refused to
++	// compose at, or a later options resize would silently apply it.
++	// The post tier and the particle cap still apply -- neither
++	// recomposes the display.
++	if (!Sdl_Governor_Recompose_Latched())
++		Sdl_Set_Governor_Render_Scale(scale);
++	Sdl_Set_Governor_Particle_Cap(cap);
++	fprintf(stderr, "[governor] step %d (frame p95 %.2f ms, work p95 %.2f ms, acquire p95 %.2f ms, budget %.2f ms, logic tick %.2f ms)\n",
++		step, frame_p95, work_p95, acquire_p95, budget, (double)TheBenchLogicTickMeanMS);
+ 	fflush(stderr);
+ }
+ 
+@@ -256,20 +294,38 @@ void governor_tick(SdlGpuFrame *gpu)
+ 	static GovernorState governor;
+ 	if (governor.off || gpu == NULL)
+ 		return;
+-	if (++governor.since_eval < 300)
++	// (c46) Two seconds between evaluations, wall clock.  A skipped
++	// evaluation updates neither last_eval_* -- the window grows until
++	// it holds enough usable frames, and no frame is ever judged
++	// twice or carried over from an older window.
++	const double now_ms = Sdl_Now_Ms();
++	if (now_ms - governor.last_eval_ms < 2000.0)
+ 		return;
+-	governor.since_eval = 0;
+ 	BenchState &b = bench_state();
+-	const unsigned int count = b.Total < 300 ? (unsigned int)b.Total : 300;
+-	if (count < 60)
++	const unsigned long long since_total = b.Total - governor.last_eval_total;
++	const unsigned int count = since_total < BenchState::CAP ? (unsigned int)since_total : (unsigned int)BenchState::CAP;
++	if (count == 0)
+ 		return;
+-	double wMean, w50, w95, w99;
+-	bench_stats(b.Work, b.Head, count, wMean, w50, w95, w99);
++	// The window must hold at least 1.5s of frames: wall clock alone
++	// is not enough, a paused or backgrounded game accumulates clock
++	// without frames.
++	double span_ms = 0.0;
++	for (unsigned int i = 0; i < count; ++i)
++		span_ms += b.Frame[(b.Head + BenchState::CAP - count + i) % BenchState::CAP];
++	if (span_ms < 1500.0)
++		return;
++	double frame_p95, work_p95, acquire_p95;
++	if (!bench_p95_usable(b.Frame, b, count, frame_p95)
++		|| !bench_p95_usable(b.Work, b, count, work_p95)
++		|| !bench_p95_usable(b.WaitMs, b, count, acquire_p95))
++		return;
++	governor.last_eval_ms = now_ms;
++	governor.last_eval_total = b.Total;
+ 	const double budget = 1000.0 / (double)gpu->Refresh_Hz();
+-	const int step = SdlQualityGovernor::Evaluate(governor.decision, w95, budget);
++	const int step = SdlQualityGovernor::Evaluate(governor.decision, frame_p95, work_p95, acquire_p95, budget);
+ 	if (step != governor.applied_step) {
+ 		governor.applied_step = step;
+-		governor_apply(gpu, step, w95, budget);
++		governor_apply(gpu, step, frame_p95, work_p95, acquire_p95, budget);
+ 	}
+ }
+ 
+@@ -306,6 +362,10 @@ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+ 	b.FlushMs[b.Head] = flush_ms;
+ 	b.PresentMs[b.Head] = present_ms;
+ 	b.WaitMs[b.Head] = wait_ms;
++	// (c46) Whether warmup was active for this frame: the governor's
++	// windows exclude warmup frames (their builds are not the scene's
++	// cost), while [bench] still counts them.
++	b.Warmup[b.Head] = Sdl_Warmup_Mode();
+ 	b.Head = (b.Head + 1) % BenchState::CAP;
+ 	++b.SinceEmit;
+ 	++b.Total;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+new file mode 100644
+index 0000000..4173925
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+@@ -0,0 +1,277 @@
++/*
++**	Copyright 2026 İlyas Akın
++**	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++** (c46) The device half of the load-time warm-up (Platform/RenderWarmup.h):
++** discarded frames, the texture sweep, the present pipelines, and the
++** caches' counts for the log line.  The display renders the menu, then the
++** loaded scene, through the ordinary draw path; everything a draw would
++** have compiled or uploaded on first use happens then, under the same keys
++** gameplay draws hit later -- the warm-up never builds a key of its own.
++** The per-frame build budget (SdlWarmupBudget.h) is the hard guarantee:
++** at most one pipeline/program build per presented frame, and no fence
++** wait of any kind -- the stepper polls and skips instead.
++*/
++
++#include "PosixDevice9.h"
++#include "SdlGpuFrame.h"
++#include "SdlPipelineCache.h"
++#include "SdlProgramCache.h"
++#include "SdlResourceMirror.h"
++#include "SdlWarmupBudget.h"
++#include "Platform/RenderWarmup.h"
++#include "dx8texman.h"
++#include "texture.h"
++#include "textureloader.h"
++
++#include <SDL3/SDL.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++namespace {
++
++// ZH_WARMUP=0, or gx-nowarmup.flag beside the run log (the prof.flag
++// pattern: ZH_USER_DATA_DIR, then its parent), turns the warm-up off.
++// Checked once: the flag is a launch-time choice, like prof.flag.
++bool warmup_enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		enabled = 1;
++		const char *env = std::getenv("ZH_WARMUP");
++		if (env != NULL && env[0] == '0') {
++			enabled = 0;
++		}
++		else {
++			const char *dir = std::getenv("ZH_USER_DATA_DIR");
++			if (dir != NULL && *dir != '\0') {
++				const std::string base(dir);
++				const std::string paths[2] = { base + "/gx-nowarmup.flag", base + "/../gx-nowarmup.flag" };
++				for (const std::string &path : paths) {
++					if (std::FILE *f = std::fopen(path.c_str(), "rb")) {
++						std::fclose(f);
++						enabled = 0;
++						break;
++					}
++				}
++			}
++		}
++		if (!enabled) {
++			std::fprintf(stderr, "[warmup] disabled (%s)\n",
++				env != NULL && env[0] == '0' ? "ZH_WARMUP=0" : "gx-nowarmup.flag");
++		}
++	}
++	return enabled != 0;
++}
++
++void collect_texture(TextureBaseClass *tex, void *context)
++{
++	if (tex != NULL) {
++		static_cast<std::vector<TextureBaseClass *> *>(context)->push_back(tex);
++	}
++}
++
++double elapsed_ms(Uint64 start_ns)
++{
++	return (double)(SDL_GetTicksNS() - start_ns) / 1.0e6;
++}
++
++} // namespace
++
++void PosixDevice9::Warmup_Discard_Frame()
++{
++	if (Gpu == NULL) {
++		return;
++	}
++	Gpu->Discard_Frame();
++	// The warm draws were issued for real, so the recorded-draw count
++	// moved; re-base the [bench] window's delta and drain the census,
++	// or the first gameplay window reports the warm-up's draws as its own.
++	TimingDrawsAtPresent = DrawsRecorded;
++	(void)Gpu->Take_Draw_Stats();
++}
++
++unsigned PosixDevice9::Warmup_Sweep_Textures(double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	if (Gpu == NULL || Mirrors == NULL) {
++		return 0;
++	}
++	const Uint64 start = SDL_GetTicksNS();
++
++	// Collect first: foreground loading creates D3D textures (and may retire
++	// load tasks), and the sweep must not walk a list that is changing.
++	std::vector<TextureBaseClass *> textures;
++	DX8TextureManagerClass::For_Each_Managed_Texture(collect_texture, &textures);
++
++	// Load what the background loader has not reached yet, inside the load
++	// rather than across the match's first minutes.  The flush drains the
++	// queues the requests just fed (and whatever the background thread
++	// still holds); it is budgeted (the frame's remaining slice), so a big
++	// queue never blocks a frame -- if it does not drain, the sweep
++	// reports 0 and the next frame retries it.
++	for (TextureBaseClass *tex : textures) {
++		if (!tex->Is_Initialized()) {
++			TextureLoader::Request_Foreground_Loading(tex);
++		}
++	}
++	bool flushDone = false;
++	TextureLoader::Flush_Pending_Load_Tasks_Budgeted(budget_ms - elapsed_ms(start), flushDone);
++	spent_ms = elapsed_ms(start);
++	if (!flushDone) {
++		return 0;
++	}
++
++	unsigned warmed = 0;
++	for (TextureBaseClass *tex : textures) {
++		if (elapsed_ms(start) >= budget_ms) {
++			break;
++		}
++		IDirect3DBaseTexture9 *base = tex->Peek_D3D_Base_Texture();
++		if (base == NULL || base->GetType() != D3DRTYPE_TEXTURE) {
++			continue;
++		}
++		// Render targets and depth textures are the GPU's own surfaces (the
++		// mirror's Surface path owns them); dynamic textures change every
++		// frame, so an upload now is stale before it is read.  Neither
++		// gains anything from an early upload.
++		D3DSURFACE_DESC desc;
++		if (!Render_Succeeded(static_cast<IDirect3DTexture9 *>(base)->GetLevelDesc(0, &desc))
++			|| (desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0) {
++			continue;
++		}
++		std::string refusal;
++		if (Mirrors->Texture(base, refusal) != NULL) {
++			++warmed;
++		}
++	}
++	// Submit the queued uploads now, so the copies are on the GPU before
++	// the first presented frame records a draw against them.
++	Gpu->Flush();
++	spent_ms = elapsed_ms(start);
++	return warmed;
++}
++
++bool PosixDevice9::Warmup_Present_Pipelines()
++{
++	// (c46) Cap-aware: each piece takes the frame's one build, so the
++	// three pipelines spread over frames; false until all are built.
++	return Gpu != NULL ? Gpu->Warmup_Present_Pipelines() : true;
++}
++
++void PosixDevice9::Warmup_Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) const
++{
++	programs = Programs != NULL ? Programs->Programs_Built() : 0;
++	pipelines = Pipelines != NULL ? Pipelines->Pipelines_Built() : 0;
++	textures = Mirrors != NULL ? Mirrors->Textures_Uploaded() : 0;
++}
++
++void PosixDevice9::Warmup_Pipeline_Stats(unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms) const
++{
++	built = Pipelines != NULL ? Pipelines->Pipelines_Built() : 0;
++	distinct = Pipelines != NULL ? Pipelines->Pipelines_Distinct() : 0;
++	build_ms = Pipelines != NULL ? Pipelines->Milliseconds_Building() : 0.0;
++	compile_ms = Programs != NULL ? Programs->Milliseconds_Compiling() : 0.0;
++}
++
++bool PosixDevice9::Warmup_Fence_Busy() const
++{
++	return Gpu != NULL && Gpu->Warmup_Fence_Busy();
++}
++
++void PosixDevice9::Warmup_Set_Mode(bool warmup)
++{
++	Sdl_Warmup_Set_Mode(warmup);
++}
++
++namespace RenderWarmup {
++
++bool Enabled(IDirect3DDevice9 *device)
++{
++	return device != NULL && warmup_enabled();
++}
++
++bool Mode(IDirect3DDevice9 *device)
++{
++	(void)device;
++	return Sdl_Warmup_Mode();
++}
++
++void DiscardFrame(IDirect3DDevice9 *device)
++{
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Discard_Frame();
++	}
++}
++
++unsigned SweepTextures(IDirect3DDevice9 *device, double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Sweep_Textures(budget_ms, spent_ms) : 0;
++}
++
++bool PresentPipelines(IDirect3DDevice9 *device)
++{
++	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Present_Pipelines() : true;
++}
++
++void Counts(IDirect3DDevice9 *device, unsigned &programs, unsigned &pipelines, unsigned &textures)
++{
++	programs = pipelines = textures = 0;
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Counts(programs, pipelines, textures);
++	}
++}
++
++void PipelineStats(IDirect3DDevice9 *device, unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms)
++{
++	built = distinct = 0;
++	build_ms = compile_ms = 0.0;
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Pipeline_Stats(built, distinct, build_ms, compile_ms);
++	}
++}
++
++void SetWarmupMode(IDirect3DDevice9 *device, bool warmup)
++{
++	if (device != NULL) {
++		static_cast<PosixDevice9 *>(device)->Warmup_Set_Mode(warmup);
++	}
++}
++
++bool FenceBusy(IDirect3DDevice9 *device)
++{
++	return device != NULL && static_cast<PosixDevice9 *>(device)->Warmup_Fence_Busy();
++}
++
++unsigned BuildsThisFrame(IDirect3DDevice9 *device)
++{
++	(void)device;
++	return Sdl_Warmup_Builds_This_Frame();
++}
++
++unsigned DeferredThisFrame(IDirect3DDevice9 *device)
++{
++	(void)device;
++	return Sdl_Warmup_Deferred_This_Frame();
++}
++
++} // namespace RenderWarmup
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index fbc5ed6..6325b86 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -21,6 +21,7 @@
+ #include "SdlGpuFrame.h"
+ #include "SdlGpuDepthFormat.h"
+ #include "SdlPresentMode.h"
++#include "SdlWarmupBudget.h"
+ #include "sdl3shadercompile.h"
+ #include "SdlPostTier.h"
+ #include "SdlPostChainPlan.h"
+@@ -2301,6 +2302,28 @@ void Sdl_Governor_Scale_Applied()
+ 	fprintf(stderr, "SdlGpuFrame: governor render scale %.2f applied\n", s_scale_applied);
+ }
+ 
++// (c46) A governor recompose that failed: the display refused the scale.
++// Revert to full (the governor scale overrides the launcher's choice,
++// so 1.0f, not -1.0f) and latch the render-scale lever off for the
++// session -- the governor's next step must not re-request a scale the
++// display refused, or a later options resize would silently apply it.
++// The post tier and the particle cap still apply: neither recomposes
++// the display.
++static bool s_governor_recompose_failed = false;
++void Sdl_Governor_Recompose_Failed()
++{
++	s_governor_recompose_failed = true;
++	s_governor_render_scale = 1.0f;
++	s_scale_applied = 1.0f;
++	fprintf(stderr, "SdlGpuFrame: governor recompose failed: render scale reverted to full and latched off for the session\n");
++	fflush(stderr);
++}
++
++bool Sdl_Governor_Recompose_Latched()
++{
++	return s_governor_recompose_failed;
++}
++
+ // (v1.26 P2/E4) ZH_FRONT_COPY=always restores the pre-1.26 unconditional
+ // BackBuffer->FrontCopy blit at every Present, so the on-demand copy's saving
+ // is measured, not assumed. Default: on demand only.
+@@ -2316,6 +2339,25 @@ static bool Sdl_Front_Copy_Always()
+ 
+ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
+ {
++	// (c46) The render-target pool's bytes, for the log line at the end:
++	// what Create_Targets actually holds, so a pool that grows past the
++	// phone's budget is a number in the log, not a suspicion.
++	auto rt_bytes = [](SDL_GPUTextureFormat format, unsigned int w, unsigned int h) -> unsigned long long
++	{
++		unsigned int per = 4;
++		switch (format) {
++		case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT: per = 8; break;
++		case SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT: per = 8; break;
++		case SDL_GPU_TEXTUREFORMAT_R32_FLOAT: per = 4; break;
++		case SDL_GPU_TEXTUREFORMAT_R8_UNORM: per = 1; break;
++		case SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT: per = 8; break;
++		case SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT: per = 4; break;
++		case SDL_GPU_TEXTUREFORMAT_D32_FLOAT: per = 4; break;
++		case SDL_GPU_TEXTUREFORMAT_D16_UNORM: per = 2; break;
++		default: per = 4; break;
++		}
++		return (unsigned long long)w * (unsigned long long)h * per;
++	};
+ 	// (1.30.15) The targets are created AT the size given: on Android the
+ 	// render scale is applied once, upstream, where W3DDisplay's
+ 	// setDisplayMode clamp turns the panel size into the game's display
+@@ -2560,6 +2602,31 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
+ 	BackWidth = width;
+ 	SceneGeneration = next_scene_generation();
+ 	BackHeight = height;
++	// (c46) The pool's total bytes at creation (diagnostic only; no
++	// target is disarmed by it): back+front, depth, scene, bloom,
++	// chain, occlude/heat/warp/world-AO targets that were made.
++	{
++		const unsigned long long rt_total =
++			rt_bytes(BACK_BUFFER_FORMAT, width, height) * 2ull
++			+ rt_bytes((SDL_GPUTextureFormat)DepthFormat, width, height)
++			+ (scene != NULL ? rt_bytes((SDL_GPUTextureFormat)SceneFormat, width, height) : 0ull)
++			+ (bloom[0] != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, width / 4 > 0 ? width / 4 : 1, height / 4 > 0 ? height / 4 : 1) : 0ull)
++			+ (bloom[1] != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, width / 4 > 0 ? width / 4 : 1, height / 4 > 0 ? height / 4 : 1) : 0ull)
++			+ (chain[0] != NULL ? rt_bytes(BACK_BUFFER_FORMAT, width, height) : 0ull)
++			+ (chain[1] != NULL ? rt_bytes(BACK_BUFFER_FORMAT, width, height) : 0ull)
++			+ (scene_copy != NULL ? rt_bytes((SDL_GPUTextureFormat)SceneFormat, width, height) : 0ull)
++			+ (post_depth != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R32_FLOAT, width, height) : 0ull)
++			+ (ao_factor != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R8_UNORM, ao_factor_width, ao_factor_height) : 0ull)
++			+ (heat_target != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, width / 2 > 0 ? width / 2 : 1, height / 2 > 0 ? height / 2 : 1) : 0ull)
++			+ (heat_copy != NULL ? rt_bytes((SDL_GPUTextureFormat)SceneFormat, width, height) : 0ull)
++			+ (heat_depth != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R32_FLOAT, width, height) : 0ull)
++			+ (warp_target != NULL ? rt_bytes(BACK_BUFFER_FORMAT, width, height) : 0ull)
++			+ (world_ao[0] != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT, world_ao_width, world_ao_height) : 0ull)
++			+ (world_ao[1] != NULL ? rt_bytes(SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT, world_ao_width, world_ao_height) : 0ull);
++		fprintf(stderr, "SdlGpuFrame: render-target pool %ux%u: %llu bytes (%.1f MiB)\n",
++			width, height, rt_total, (double)rt_total / 1048576.0);
++		fflush(stderr);
++	}
+ 	return true;
+ }
+ 
+@@ -2852,6 +2919,13 @@ bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution)
+ 		}
+ 		return false;
+ 	};
++	// (c46) The ocean is 4 pipelines + 5 shaders: it never fits one
++	// frame's build budget, so while warm-up mode is on it waits whole
++	// (analytic water meanwhile) and builds on first use after the pass.
++	// Returning false here sets neither OceanFailed nor
++	// OceanFailedResolution, so the next frame retries it.
++	if (rebuild && Sdl_Warmup_Mode())
++		return false;
+ 	if (rebuild && !Create_Ocean(requested)) {
+ 		OceanFailedResolution = requested.resolution;
+ 		if (previous) {
+@@ -3028,6 +3102,12 @@ SDL_GPUTexture *SdlGpuFrame::Ready_Scene_Depth(const SdlTarget &source, uint64_t
+ bool SdlGpuFrame::Create_Scene_Depth_Pipeline()
+ {
+ 	if (SceneDepthPipeline && SceneDepthSampler) return true;
++	// (c46) Deferred whole while warm-up mode is on: 2 shader compiles
++	// + 1 pipeline never fit one frame's build budget, and every caller
++	// retries it the next frame it is needed.  It builds on first use
++	// after the pass.
++	if (Sdl_Warmup_Mode())
++		return false;
+ 	std::string log;
+ 	if (!SceneDepthVertex) {
+ 		std::vector<unsigned char> spirv;
+@@ -3320,7 +3400,12 @@ bool SdlGpuFrame::Submit_Flush(SDL_GPUCommandBuffer * commands)
+ 			fprintf(stderr, "SdlGpuFrame: %u mid-frame flushes in flight at once (flush %u)\n", FlushInFlightMost, FlushesTotal + 1);
+ 		}
+ 	}
+-	if (FlushLimit > 0 && FlushFences.size() > FlushLimit) {
++	if (FlushLimit > 0 && FlushFences.size() > FlushLimit && !Sdl_Warmup_Mode()) {
++		// (c46) No fence wait of any kind in warm-up: the wait would
++		// stall the frame on the GPU, and the stepper's pre-step
++		// fence check already skips a step when the cap is hit.  The
++		// fence stays tracked; the poll above releases it once the
++		// GPU signals it.
+ 		SDL_WaitForGPUFences(GpuDevice, true, &FlushFences[0], 1);	// counted in Flush's own time (device flush)
+ 		SDL_ReleaseGPUFence(GpuDevice, FlushFences[0]);
+ 		FlushFences.erase(FlushFences.begin());
+@@ -3453,6 +3538,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Rotate_Pipeline(unsigned int format
+ 	std::string log;
+ 	SDL_GPUShader **vertexSlot = mode == 270 ? &GammaRotate270Vertex : &GammaRotate90Vertex;
+ 	if (*vertexSlot == NULL) {
++		// (c46) One build per presented frame: a deferred piece retries
++		// next present, and Present_Into falls back to a plain blit.
++		if (!Sdl_Warmup_Try_Build())
++			return NULL;
+ 		std::vector<unsigned char> spirv;
+ 		if (!SDL3_Compile_HLSL_To_SPIRV(mode == 270 ? GAMMA_ROTATE270_VERTEX_HLSL : GAMMA_ROTATE90_VERTEX_HLSL, true, spirv, log)
+ 			|| (*vertexSlot = SDL3_Create_Shader(GpuDevice, spirv, true, log)) == NULL) {
+@@ -3461,6 +3550,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Rotate_Pipeline(unsigned int format
+ 		}
+ 	}
+ 	if (GammaPixel == NULL) {
++		// (c46) One build per presented frame: a deferred piece retries
++		// next present, and Present_Into falls back to a plain blit.
++		if (!Sdl_Warmup_Try_Build())
++			return NULL;
+ 		std::vector<unsigned char> spirv;
+ 		if (!SDL3_Compile_HLSL_To_SPIRV(GAMMA_PIXEL_HLSL, false, spirv, log)
+ 			|| (GammaPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
+@@ -3484,6 +3577,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Rotate_Pipeline(unsigned int format
+ 	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+ 	info.target_info.color_target_descriptions = &target;
+ 	info.target_info.num_color_targets = 1;
++	// (c46) One build per presented frame: a deferred pipeline retries
++	// next present, and Present_Into falls back to a plain blit.
++	if (!Sdl_Warmup_Try_Build())
++		return NULL;
+ 	GammaRotatePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+ 	GammaRotatePipelineFormat = format;
+ 	GammaRotatePipelineMode = mode;
+@@ -3493,6 +3590,60 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Rotate_Pipeline(unsigned int format
+ 	return GammaRotatePipeline;
+ }
+ 
++// (c46) The warm-up's discarded render: the per-frame post flags go
++// back to their pre-render values (the same set a finished batch
++// resets), so the next real render behaves as if the discarded one
++// never ran; no census frame is recorded, no water refresh runs, and
++// the census counters are drained for the next real present
++// (PosixDevice9::Warmup_Discard_Frame re-bases its own counters after
++// calling this).  The swapchain texture is never acquired, so nothing
++// is presented.
++void SdlGpuFrame::Discard_Frame()
++{
++	PostResolved = false;
++	PostSceneUsed = false;
++	PostTargetWarned = false;
++	PostOccluded = false;
++	PostHazed = false;
++	PostFaded = false;
++	PostOccludeWarned = false;
++	PostWorldAoWarned = false;
++	Flush();
++}
++
++// (c46) Whether the in-flight cap is hit and its oldest fence is still
++// unsignalled: the stepper skips its step this frame and retries on
++// the next presented frame, never waits, never releases an unsignalled
++// fence.  If the oldest fence has signalled, the next flush releases
++// it, so the cap is not busy.
++bool SdlGpuFrame::Warmup_Fence_Busy()
++{
++	return FlushLimit > 0 && FlushFences.size() >= (size_t)FlushLimit
++		&& !SDL_QueryGPUFence(GpuDevice, FlushFences[0]);
++}
++
++// (c46) Build the present pipelines, one build per presented frame.
++// Each piece takes the frame's budget (Gamma_Pipeline and
++// Gamma_Rotate_Pipeline gate each piece with Sdl_Warmup_Try_Build),
++// so the three pipelines spread over frames and this returns false
++// until all are built; the finish stage retries it each frame.  The
++// mode this swapchain asks for is built last, so it is the cached
++// rotate pipeline when the pass ends.
++bool SdlGpuFrame::Warmup_Present_Pipelines()
++{
++	if (GpuDevice == NULL || Window == NULL) {
++		return true;	// nothing to build (no device/window: vacuous)
++	}
++	const unsigned int format = (unsigned int)SDL_GetGPUSwapchainTextureFormat(GpuDevice, Window);
++	int width = 0, height = 0;
++	SDL_GetWindowSizeInPixels(Window, &width, &height);
++	const int mode = Present_Rotate_Mode((unsigned int)width, (unsigned int)height);
++	bool ok = Gamma_Pipeline(format) != NULL;
++	ok = Gamma_Rotate_Pipeline(format, mode == 270 ? 90 : 270) != NULL && ok;
++	ok = Gamma_Rotate_Pipeline(format, mode == 270 ? 270 : 90) != NULL && ok;
++	return ok;
++}
++
+ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ {
+ 	if (GammaPipeline != NULL && GammaPipelineFormat == format) {
+@@ -3500,6 +3651,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ 	}
+ 	std::string log;
+ 	if (GammaVertex == NULL) {
++		// (c46) One build per presented frame: a deferred piece retries
++		// next present, and Present_Into falls back to a plain blit.
++		if (!Sdl_Warmup_Try_Build())
++			return NULL;
+ 		std::vector<unsigned char> spirv;
+ 		if (!SDL3_Compile_HLSL_To_SPIRV(GAMMA_VERTEX_HLSL, true, spirv, log)
+ 			|| (GammaVertex = SDL3_Create_Shader(GpuDevice, spirv, true, log)) == NULL) {
+@@ -3508,6 +3663,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ 		}
+ 	}
+ 	if (GammaPixel == NULL) {
++		// (c46) One build per presented frame: a deferred piece retries
++		// next present, and Present_Into falls back to a plain blit.
++		if (!Sdl_Warmup_Try_Build())
++			return NULL;
+ 		std::vector<unsigned char> spirv;
+ 		if (!SDL3_Compile_HLSL_To_SPIRV(GAMMA_PIXEL_HLSL, false, spirv, log)
+ 			|| (GammaPixel = SDL3_Create_Shader(GpuDevice, spirv, false, log)) == NULL) {
+@@ -3531,6 +3690,10 @@ SDL_GPUGraphicsPipeline * SdlGpuFrame::Gamma_Pipeline(unsigned int format)
+ 	info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+ 	info.target_info.color_target_descriptions = &target;
+ 	info.target_info.num_color_targets = 1;
++	// (c46) One build per presented frame: a deferred pipeline retries
++	// next present, and Present_Into falls back to a plain blit.
++	if (!Sdl_Warmup_Try_Build())
++		return NULL;
+ 	GammaPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+ 	GammaPipelineFormat = format;
+ 	if (GammaPipeline == NULL) {
+@@ -3635,6 +3798,31 @@ void SdlGpuFrame::Finish_Ramp_Upload(bool submitted)
+ 	RampUploadPending = false;
+ }
+ 
++// (c46) The back buffer onto the swapchain with no colour work: the
++// identity path and the fallback when a gamma/rotate pipeline cannot
++// be built.  A blit that ignores gamma is a wrong colour, but a
++// presented picture; returning false instead submits a command buffer
++// whose swapchain texture was never written (LOADOP_DONT_CARE) --
++// undefined contents on glass, i.e. a full-screen glitch frame.
++// Every fallback is logged and counted (s_presentBlitFallbacks).
++static unsigned int s_presentBlitFallbacks = 0;
++
++static void Present_Blit_Plain(SDL_GPUCommandBuffer * commands, SDL_GPUTexture * target,
++	unsigned int width, unsigned int height, SDL_GPUTexture * back, unsigned int backW, unsigned int backH)
++{
++	SDL_GPUBlitInfo blit;
++	SDL_zero(blit);
++	blit.source.texture = back;
++	blit.source.w = backW;
++	blit.source.h = backH;
++	blit.destination.texture = target;
++	blit.destination.w = width;
++	blit.destination.h = height;
++	blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
++	blit.filter = SDL_GPU_FILTER_LINEAR;
++	SDL_BlitGPUTexture(commands, &blit);
++}
++
+ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture * target, unsigned int width,
+ 	unsigned int height, unsigned int format, const uint16_t (*ramp)[256])
+ {
+@@ -3645,7 +3833,15 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
+ 		// themselves; the pass is then a plain rotated copy).
+ 		SDL_GPUGraphicsPipeline * pipeline = Gamma_Rotate_Pipeline(format, rotate);
+ 		if (pipeline == NULL || !Upload_Ramp(commands, ramp)) {
+-			return false;
++			// (c46) Fall back to the plain blit rather than presenting
++			// an unwritten texture: the picture is unrotated, but it is
++			// a picture, not undefined swapchain contents.
++			++s_presentBlitFallbacks;
++			fprintf(stderr, "SdlGpuFrame: gamma/rotate pipeline unavailable, presenting unrotated blit (fallback %u)\n",
++				s_presentBlitFallbacks);
++			fflush(stderr);
++			Present_Blit_Plain(commands, target, width, height, BackBuffer, BackWidth, BackHeight);
++			return true;
+ 		}
+ 		SDL_GPUColorTargetInfo colour;
+ 		SDL_zero(colour);
+@@ -3654,7 +3850,14 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
+ 		colour.store_op = SDL_GPU_STOREOP_STORE;
+ 		SDL_GPURenderPass * pass = SDL_BeginGPURenderPass(commands, &colour, 1, NULL);
+ 		if (pass == NULL) {
+-			return false;
++			// (c46) Same fallback as a missing pipeline: a plain blit
++			// instead of an unwritten swapchain texture.
++			++s_presentBlitFallbacks;
++			fprintf(stderr, "SdlGpuFrame: gamma/rotate render pass unavailable, presenting plain blit (fallback %u)\n",
++				s_presentBlitFallbacks);
++			fflush(stderr);
++			Present_Blit_Plain(commands, target, width, height, BackBuffer, BackWidth, BackHeight);
++			return true;
+ 		}
+ 		SDL_BindGPUGraphicsPipeline(pass, pipeline);
+ 		SDL_GPUTextureSamplerBinding bindings[2];
+@@ -3668,22 +3871,20 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
+ 		return true;
+ 	}
+ 	if (Sdl_Gamma_Is_Identity(ramp)) {
+-		SDL_GPUBlitInfo blit;
+-		SDL_zero(blit);
+-		blit.source.texture = BackBuffer;
+-		blit.source.w = BackWidth;
+-		blit.source.h = BackHeight;
+-		blit.destination.texture = target;
+-		blit.destination.w = width;
+-		blit.destination.h = height;
+-		blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+-		blit.filter = SDL_GPU_FILTER_LINEAR;
+-		SDL_BlitGPUTexture(commands, &blit);
++		Present_Blit_Plain(commands, target, width, height, BackBuffer, BackWidth, BackHeight);
+ 		return true;
+ 	}
+ 	SDL_GPUGraphicsPipeline * pipeline = Gamma_Pipeline(format);
+ 	if (pipeline == NULL || !Upload_Ramp(commands, ramp)) {
+-		return false;
++		// (c46) Fall back to the plain blit rather than presenting an
++		// unwritten texture (see above); the gamma curve is skipped
++		// for this frame instead of showing a glitch frame.
++		++s_presentBlitFallbacks;
++		fprintf(stderr, "SdlGpuFrame: gamma pipeline unavailable, presenting plain blit (fallback %u)\n",
++			s_presentBlitFallbacks);
++		fflush(stderr);
++		Present_Blit_Plain(commands, target, width, height, BackBuffer, BackWidth, BackHeight);
++		return true;
+ 	}
+ 	SDL_GPUColorTargetInfo colour;
+ 	SDL_zero(colour);
+@@ -3692,7 +3893,14 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
+ 	colour.store_op = SDL_GPU_STOREOP_STORE;
+ 	SDL_GPURenderPass * pass = SDL_BeginGPURenderPass(commands, &colour, 1, NULL);
+ 	if (pass == NULL) {
+-		return false;
++		// (c46) Same fallback as a missing pipeline: a plain blit
++		// instead of an unwritten swapchain texture.
++		++s_presentBlitFallbacks;
++		fprintf(stderr, "SdlGpuFrame: gamma render pass unavailable, presenting plain blit (fallback %u)\n",
++			s_presentBlitFallbacks);
++		fflush(stderr);
++		Present_Blit_Plain(commands, target, width, height, BackBuffer, BackWidth, BackHeight);
++		return true;
+ 	}
+ 	SDL_BindGPUGraphicsPipeline(pass, pipeline);
+ 	SDL_GPUTextureSamplerBinding bindings[2];
+@@ -3797,6 +4005,10 @@ void SdlGpuFrame::Record_Bring_Down()
+ 
+ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
+ {
++	// (c46) A presented frame starts a new build budget: the warm-up's
++	// one build per frame is counted from present to present, so the
++	// discarded render before this present shares the last frame's.
++	Sdl_Warmup_Note_Presented_Frame();
+ 	++DrawStatsAccum.Frames; // c8 census: one Present call, one frame
+ 
+ 	Refresh_Water_Snapshots();
+@@ -4696,10 +4908,14 @@ bool SdlGpuFrame::Create_World_Ao_Pipelines()
+ 	if (PostWorldAoUpsamplePipeline == NULL) {
+ 		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+ 		PostWorldAoUpsamplePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostWorldAoUpsamplePipeline != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostWorldAoUpsamplePipeline8 == NULL) {
+ 		target.format = BACK_BUFFER_FORMAT;
+ 		PostWorldAoUpsamplePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostWorldAoUpsamplePipeline8 != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostWorldAoUpsamplePipeline == NULL && PostWorldAoUpsamplePipeline8 == NULL) {
+ 		fprintf(stderr, "post: the world ao (upsample) pipeline: %s; the world ao stays off, the chain runs without it\n",
+@@ -4754,10 +4970,14 @@ bool SdlGpuFrame::Create_Fade_Pipelines()
+ 	if (PostFadePipeline == NULL) {
+ 		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+ 		PostFadePipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostFadePipeline != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostFadePipeline8 == NULL) {
+ 		target.format = BACK_BUFFER_FORMAT;
+ 		PostFadePipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostFadePipeline8 != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostFadePipeline == NULL && PostFadePipeline8 == NULL) {
+ 		fprintf(stderr, "post: the atmosphere fade pipeline: %s; the fade stays off, the chain runs without it\n",
+@@ -4870,6 +5090,8 @@ bool SdlGpuFrame::Create_Heat_Pipelines()
+ 				SDL_GetError());
+ 			return false;
+ 		}
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		Sdl_Warmup_Note_Build();
+ 	}
+ 	SDL_GPUColorTargetDescription target;
+ 	SDL_zero(target);
+@@ -4885,10 +5107,14 @@ bool SdlGpuFrame::Create_Heat_Pipelines()
+ 	if (PostHeatPipeline == NULL) {
+ 		target.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+ 		PostHeatPipeline = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostHeatPipeline != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostHeatPipeline8 == NULL) {
+ 		target.format = BACK_BUFFER_FORMAT;
+ 		PostHeatPipeline8 = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
++		// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++		if (PostHeatPipeline8 != NULL) Sdl_Warmup_Note_Build();
+ 	}
+ 	if (PostHeatPipeline == NULL && PostHeatPipeline8 == NULL) {
+ 		fprintf(stderr, "post: the heat pipeline: %s; the heat haze stays off, the chain runs without it\n",
+@@ -4940,6 +5166,8 @@ bool SdlGpuFrame::Create_Warp_Pipelines()
+ 			SDL_GetError());
+ 		return false;
+ 	}
++	// (c46) Count the build: the frame's budget is spent, so the caches defer the rest of it.
++	Sdl_Warmup_Note_Build();
+ 	return true;
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index 08bc23b..e3d90c0 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -184,6 +184,15 @@ public:
+ 
+ 	/// Runs what is recorded into the back buffer.  False when the GPU refused the work.
+ 	bool Flush();
++	/// (c46) Warm-up support.  Discard_Frame ends a discarded render
++	/// (the stepper's) without a census frame or a water refresh.
++	/// Warmup_Present_Pipelines builds the present pipelines one build
++	/// per presented frame (true when all are built).  Warmup_Fence_Busy
++	/// says the in-flight cap is hit and its oldest fence is still
++	/// unsignalled: the stepper skips the step and retries next frame.
++	void Discard_Frame();
++	bool Warmup_Present_Pipelines();
++	bool Warmup_Fence_Busy();
+ 	bool Has_Pending_Work() const;
+ 	using OwnerReleaseHook = bool (*)(SdlGpuFrame *);
+ 	bool Register_Owner_Release_Hook(OwnerReleaseHook);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+index a6f5750..6fd1e10 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+@@ -21,6 +21,7 @@
+ #include "SdlPipelineCache.h"
+ #include "SdlSunShadowDebug.h"
+ #include "SdlCreationLog.h"
++#include "SdlWarmupBudget.h"
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -299,7 +300,9 @@ bool SdlPipelineKeyEqual::operator()(const SdlPipelineKey &left, const SdlPipeli
+ SdlPipelineCache::SdlPipelineCache(SDL_GPUDevice *device) :
+ 	Device(device),
+ 	LastPipeline(NULL),
+-	Built(0)
++	Built(0),
++	BuildMilliseconds(0.0),
++	DeferredBuild(false)
+ {
+ 	memset(&LastKey, 0, sizeof(LastKey));
+ }
+@@ -315,6 +318,9 @@ SdlPipelineCache::~SdlPipelineCache()
+ 
+ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, bool sunReceiver)
+ {
++	// (c46) Names this call only: a cached refusal from an earlier call
++	// must never read as a deferral of this one.
++	DeferredBuild = false;
+ 	if (LastPipeline != NULL && memcmp(&key, &LastKey, sizeof(key)) == 0) {
+ 		return LastPipeline;
+ 	}
+@@ -396,7 +402,20 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
+ 		const double started = Sdl_Creation_Log_Asked() ? Sdl_Now_Ms() : 0.0;
+ 		if (sunReceiver && Sdl_Sun_Shadow_Fault("receiver-pipeline"))
+ 			SDL_SetError("injected sun receiver pipeline failure");
+-		else pipeline = SDL_CreateGPUGraphicsPipeline(Device, &info);
++		else if (!Sdl_Warmup_Try_Build()) {
++			// (c46) The frame's one build is spent: defer, without
++			// inserting and without logging a refusal.  A cached NULL
++			// would poison the key forever (failures are cached as
++			// refusals); the next presented frame retries the same key.
++			DeferredBuild = true;
++			Sdl_Warmup_Note_Deferred();
++			return NULL;
++		}
++		else {
++			const Uint64 buildStart = SDL_GetTicksNS();
++			pipeline = SDL_CreateGPUGraphicsPipeline(Device, &info);
++			BuildMilliseconds += (double)(SDL_GetTicksNS() - buildStart) / 1.0e6;
++		}
+ 		if (Sdl_Creation_Log_Asked()) {
+ 			char detail[96];
+ 			snprintf(detail, sizeof(detail), "#%u, %u attributes, blend %u, depth %u/%u", Built + 1, layout.AttributeCount,
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+index d72cfa6..9830c62 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+@@ -109,6 +109,16 @@ public:
+ 	/// Null when the device refuses it; logged once per key.
+ 	SDL_GPUGraphicsPipeline *Pipeline(const SdlPipelineKey &key, bool sunReceiver = false);
+ 	unsigned int Pipelines_Built() const { return Built; }
++	/// (c46) The [pipeline] census's counters: distinct keys live in
++	/// the map (built and refused alike) and the milliseconds spent
++	/// creating pipelines.  The warm-up's log line reads them.
++	unsigned int Pipelines_Distinct() const { return (unsigned int)Pipelines.size(); }
++	double Milliseconds_Building() const { return BuildMilliseconds; }
++	/// (c46) Whether the most recent Pipeline() call deferred the build
++	/// to the next presented frame (the warm-up's per-frame budget was
++	// spent).  False on entry to every call: it names this call only,
++	// so a cached refusal from an earlier call never reads as deferred.
++	bool Deferred() const { return DeferredBuild; }
+ 	/// Names a program for a refusal's log line (the device points it at SdlProgramCache::Key_Of).
+ 	std::function<std::string(const SDL_GPUShader *)> Describe_Shader;
+ 
+@@ -118,6 +128,8 @@ private:
+ 	SdlPipelineKey LastKey;
+ 	SDL_GPUGraphicsPipeline *LastPipeline;
+ 	unsigned int Built;
++	double BuildMilliseconds;	///< (c46) milliseconds spent creating pipelines
++	bool DeferredBuild;		///< (c46) the most recent Pipeline() call deferred its build
+ };
+ 
+ /// A sampler's description from D3D9's sampler states (the device's SamplerStates row).  False, with
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
+index e9d94c8..a4be1ce 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "SdlProgramCache.h"
+ #include "SdlCreationLog.h"
++#include "SdlWarmupBudget.h"
+ #include "sdl3shadercompile.h"
+ #include "engineshader.h"
+ #include "ffshader.h"
+@@ -197,9 +198,42 @@ SdlProgramCache::~SdlProgramCache()
+ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache, const std::string &key, bool generated,
+ 	const std::string &hlsl, bool vertex_stage)
+ {
++	// (c46) The deferral decision comes BEFORE the cache insertion,
++	// and it needs to know whether this key compiles: a persistent-
++	// cache hit needs no compile (cheap), a miss does (the frame's
++	// one build).  So the disk load runs first, once, and the body
++	// below reuses its result -- a second load would double-count
++	// the cache's hits/misses.  A generator refusal needs no build
++	// and never defers.
++	std::vector<unsigned char> disk_spirv;
++	std::string disk_path;
++	bool from_disk = false;
++	if (generated) {
++		disk_path = Disk_Cache_Path(vertex_stage, hlsl);
++		from_disk = Disk_Cache_Load(disk_path, disk_spirv);
++		if (!from_disk && !Sdl_Warmup_Try_Build()) {
++			// The frame's one build is spent: defer, without inserting
++			// and without logging a refusal.  An inserted refusal would
++			// pin the key (refusals are cached, never retried); the
++			// next presented frame retries the same key.  The returned
++			// program is a shared stand-in: Shader NULL, Deferred set,
++			// so the draw refuses distinctly as "warmup deferred".
++			static SdlProgram deferred;
++			deferred.Shader = NULL;
++			deferred.Key = key;
++			deferred.Refusal = "warmup deferred: the frame's one build is spent";
++			deferred.Deferred = true;
++			deferred.SamplerSlots = 0;
++			deferred.UniformBuffers = 0;
++			deferred.Uses = 0;
++			Sdl_Warmup_Note_Deferred();
++			return deferred;
++		}
++	}
+ 	SdlProgram &program = cache[key];
+ 	program.Shader = NULL;
+ 	program.Key = key;
++	program.Deferred = false;
+ 	program.SamplerSlots = 0;
+ 	program.UniformBuffers = 0;
+ 	program.Uses = 1;
+@@ -211,8 +245,9 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
+ 		std::vector<unsigned char> spirv;
+ 		std::string log;
+ 		Dump_Program(key, vertex_stage, hlsl);
+-		const std::string disk_path = Disk_Cache_Path(vertex_stage, hlsl);
+-		const bool from_disk = Disk_Cache_Load(disk_path, spirv);
++		// (c46) disk_spirv/from_disk/disk_path were resolved above:
++		// a hit loads once, a miss compiles once.
++		spirv = disk_spirv;
+ 		bool have_spirv = from_disk;
+ 		if (!have_spirv) {
+ 			have_spirv = SDL3_Compile_HLSL_To_SPIRV(hlsl, vertex_stage, spirv, log);
+@@ -260,6 +295,20 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
+ 	}
+ 	Sdl_Read_Slot_Lines(hlsl, program.SamplerSlots, program.SlotTexture, program.SlotSampler);
+ 	++Built;
++	// (c46) The persistent shader cache's hits/misses at launch: the
++	// destructor's summary never prints on a run that freezes or is
++	// killed, so the first built program also says where the cache
++	// stands.  "So far": later programs add to both counts, and the
++	// destructor still prints the final totals.
++	{
++		static bool launched = false;
++		if (!launched && g_disk_cache_hits + g_disk_cache_misses > 0) {
++			launched = true;
++			fprintf(stderr, "SdlProgramCache: persistent shader cache at launch: %u hits, %u misses so far\n",
++				g_disk_cache_hits, g_disk_cache_misses);
++			fflush(stderr);
++		}
++	}
+ 	return program;
+ }
+ 
+@@ -361,7 +410,11 @@ const SdlProgram &SdlProgramCache::Vertex_Program(const VertexPipelineDescriptio
+ 	std::string hlsl;
+ 	const bool generated = VertexShader_Generate(description, VERTEX_SHADER_TARGET_SDL3_GPU, hlsl);
+ 	const SdlProgram &made = Make(VertexPrograms, key, generated, hlsl, true);
+-	VertexByBytes.Add(&description, sizeof(description), &VertexPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		VertexByBytes.Add(&description, sizeof(description), &VertexPrograms[key]);
+ 	return made;
+ }
+ 
+@@ -385,7 +438,11 @@ const SdlProgram &SdlProgramCache::Water_Vertex_Program(const VertexPipelineDesc
+ 		&& VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
+ 		&& WaterFftSampling::WrapVertex(hlsl,true,waveHeading) && SDL3_Shader_Retarget(hlsl, true);
+ 	const SdlProgram &made = Make(VertexPrograms, key, generated, hlsl, true);
+-	WaterVertexByBytes.Add(&lookup, sizeof(lookup), &VertexPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		WaterVertexByBytes.Add(&lookup, sizeof(lookup), &VertexPrograms[key]);
+ 	return made;
+ }
+ 
+@@ -406,7 +463,11 @@ const SdlProgram &SdlProgramCache::Engine_Vertex_Program(int program)
+ 	std::string hlsl;
+ 	const bool written = EngineShader_Vertex_Program(engine, hlsl, VERTEX_SHADER_TARGET_SDL3_GPU);
+ 	const SdlProgram &made = Make(VertexPrograms, key, written, hlsl, true);
+-	EngineVertexByBytes.Add(&program, sizeof(program), &VertexPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		EngineVertexByBytes.Add(&program, sizeof(program), &VertexPrograms[key]);
+ 	return made;
+ }
+ 
+@@ -446,7 +507,11 @@ const SdlProgram &SdlProgramCache::Engine_Pixel_Program(int program, const Pixel
+ 	std::string hlsl;
+ 	const bool written = EngineShader_Pixel_Program(engine, pipeline, hlsl, COMBINER_SHADER_TARGET_SDL3_GPU, waveHeading);
+ 	const SdlProgram &made = Make(PixelPrograms, key, written, hlsl, false);
+-	EnginePixelByBytes.Add(&lookup, sizeof(lookup), &PixelPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		EnginePixelByBytes.Add(&lookup, sizeof(lookup), &PixelPrograms[key]);
+ 	return made;
+ }
+ 
+@@ -468,7 +533,11 @@ const SdlProgram &SdlProgramCache::Pixel_Program(const CombinerDescription &desc
+ 	if (description.ShadowReceiving && Sdl_Sun_Shadow_Fault("receiver-program"))
+ 		hlsl += "\n#error injected sun receiver compilation failure\n";
+ 	const SdlProgram &made = Make(PixelPrograms, key, generated, hlsl, false);
+-	PixelByBytes.Add(&description, sizeof(description), &PixelPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		PixelByBytes.Add(&description, sizeof(description), &PixelPrograms[key]);
+ 	return made;
+ }
+ 
+@@ -502,7 +571,11 @@ const SdlProgram &SdlProgramCache::Sun_Pixel_Program(const CombinerDescription &
+         hlsl += "\nvoid main(Input input) { sunCasterPixel(input); }\n";
+     }
+     const SdlProgram &made = Make(PixelPrograms, key, generated, hlsl, false);
+-    SunPixelByBytes.Add(&lookup, sizeof(lookup), &PixelPrograms[key]);
++    // (c46) A deferred program is not in the cache: registering the
++    // by-bytes lookup against cache[key] would insert an empty program
++    // and pin the key as refused forever.
++    if (!made.Deferred)
++        SunPixelByBytes.Add(&lookup, sizeof(lookup), &PixelPrograms[key]);
+     return made;
+ }
+ 
+@@ -526,6 +599,10 @@ const SdlProgram &SdlProgramCache::Shore_Pixel_Program(const CombinerDescription
+ 		&& WaterShoreOverlay::WrapPixel(hlsl);
+ 	if(generated) generated=SDL3_Shader_Retarget(hlsl,false);
+ 	const SdlProgram &made=Make(PixelPrograms,key,generated,hlsl,false);
+-	ShorePixelByBytes.Add(&description,sizeof(description),&PixelPrograms[key]);
++	// (c46) A deferred program is not in the cache: registering the
++	// by-bytes lookup against cache[key] would insert an empty program
++	// and pin the key as refused forever.
++	if (!made.Deferred)
++		ShorePixelByBytes.Add(&description,sizeof(description),&PixelPrograms[key]);
+ 	return made;
+ }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
+index 717aefd..725f424 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
+@@ -54,6 +54,7 @@ struct SdlProgram
+ 	SDL_GPUShader *Shader;				///< null for a refusal
+ 	std::string Key;					///< D3's key for the description
+ 	std::string Refusal;				///< why, for a refusal
++	bool Deferred;					///< (c46) warm-up deferred: the frame's one build was spent, retry next frame
+ 	unsigned int SamplerSlots;			///< texture-sampler pairs to bind, 0 .. SamplerSlots - 1
+ 	unsigned int UniformBuffers;
+ 	std::vector<int> SlotTexture;		///< per slot: which stage's texture
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+index f03fc2b..4c4d36f 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlQualityGovernor.h
+@@ -13,8 +13,14 @@
+ //
+ // Pure decision logic over plain facts, like SdlPostTier: the device
+ // supplies the measurements, this says what step runs.  A window is one
+-// evaluation (the caller evaluates every few hundred frames); the dwell
+-// keeps steps from flapping inside a single fight.
++// evaluation (the caller evaluates every two seconds of wall clock); the
++// dwell keeps steps from flapping inside a single fight.
++//
++// (c46) The metric is the FRAME p95, not the work: work+stall == frame
++// exactly, so a stall series would measure the same thing twice -- there
++// is deliberately no StallMs array.  The acquire wait is a second
++// trigger because a frame can be over budget on swapchain backpressure
++// alone while its work is small.
+ namespace SdlQualityGovernor
+ {
+ 	enum Step
+@@ -32,6 +38,7 @@ namespace SdlQualityGovernor
+ 		int step;
+ 		int windows_since_change;	///< evaluations since the step last moved
+ 		int headroom_windows;		///< consecutive evaluations with room to spare
++		int over_windows;			///< consecutive evaluations over budget
+ 	};
+ 
+ 	inline State Initial_State()
+@@ -40,32 +47,42 @@ namespace SdlQualityGovernor
+ 		state.step = STEP_FULL;
+ 		state.windows_since_change = 0;
+ 		state.headroom_windows = 0;
++		state.over_windows = 0;
+ 		return state;
+ 	}
+ 
+-	// work_p95_ms: the frame's own work (present wait excluded) at p95 over
+-	// the window.  budget_ms: one refresh interval of the panel in use.
++	// frame_p95_ms: the frame interval itself at p95 over the window.
++	// work_p95_ms: the frame's own work (present wait excluded) at p95.
++	// acquire_p95_ms: the swapchain acquire wait at p95.
++	// budget_ms: one refresh interval of the panel in use.
+ 	// Returns the step to run now (state.step, possibly moved).
+-	inline int Evaluate(State &state, double work_p95_ms, double budget_ms)
++	inline int Evaluate(State &state, double frame_p95_ms, double work_p95_ms, double acquire_p95_ms, double budget_ms)
+ 	{
+ 		if (budget_ms <= 0.0)
+ 			return state.step;
+ 		++state.windows_since_change;
+ 
+-		const double over = work_p95_ms / budget_ms;
+-		if (over > 1.15)
++		const double over = frame_p95_ms / budget_ms;
++		if (over > 1.15 || acquire_p95_ms > 0.5 * budget_ms)
+ 		{
+ 			state.headroom_windows = 0;
+-			// One step per two windows: a step's effect must be measured
+-			// before the next is spent.
+-			if (state.windows_since_change >= 2 && state.step < STEP_COUNT - 1)
++			// Two consecutive over-budget windows before a step is
++			// spent: a step's effect must be measured, and one bad
++			// window is a hitch, not a scene.  A frame over three
++			// budgets jumps two steps -- one step cannot dig out of
++			// a 3x overrun in one window.
++			if (++state.over_windows >= 2 && state.step < STEP_COUNT - 1)
+ 			{
+-				++state.step;
++				state.step += over > 3.0 ? 2 : 1;
++				if (state.step > STEP_COUNT - 1)
++					state.step = STEP_COUNT - 1;
+ 				state.windows_since_change = 0;
++				state.over_windows = 0;
+ 			}
+ 			return state.step;
+ 		}
+-		if (over < 0.55)
++		state.over_windows = 0;
++		if (frame_p95_ms < 0.55 * budget_ms && work_p95_ms < 0.55 * budget_ms)
+ 		{
+ 			++state.headroom_windows;
+ 			// Quality returns slowly: three quiet windows and a dwell,
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.cpp
+new file mode 100644
+index 0000000..fa61a15
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.cpp
+@@ -0,0 +1,85 @@
++/*
++**	Copyright 2026 İlyas Akın
++**	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// (c46) The warm-up's per-frame build budget (SdlWarmupBudget.h): one
++// pipeline/program build per presented frame, shared by the caches, the
++// present pipelines and the stepper.  Plain file statics: the budget is
++// process-wide (one device, one warm-up at a time) and single-threaded
++// (every build happens on the DX8 thread).
++
++#include "SdlWarmupBudget.h"
++
++namespace {
++
++bool s_warmupMode = false;
++unsigned s_buildsThisFrame = 0;
++unsigned s_deferredThisFrame = 0;
++
++} // namespace
++
++bool Sdl_Warmup_Mode()
++{
++	return s_warmupMode;
++}
++
++void Sdl_Warmup_Set_Mode(bool warmup)
++{
++	s_warmupMode = warmup;
++	if (!warmup) {
++		s_buildsThisFrame = 0;
++		s_deferredThisFrame = 0;
++	}
++}
++
++bool Sdl_Warmup_Try_Build()
++{
++	if (!s_warmupMode)
++		return true;
++	if (s_buildsThisFrame >= 1)
++		return false;
++	++s_buildsThisFrame;
++	return true;
++}
++
++void Sdl_Warmup_Note_Build()
++{
++	if (s_warmupMode)
++		++s_buildsThisFrame;
++}
++
++void Sdl_Warmup_Note_Deferred()
++{
++	if (s_warmupMode)
++		++s_deferredThisFrame;
++}
++
++void Sdl_Warmup_Note_Presented_Frame()
++{
++	s_buildsThisFrame = 0;
++	s_deferredThisFrame = 0;
++}
++
++unsigned Sdl_Warmup_Builds_This_Frame()
++{
++	return s_buildsThisFrame;
++}
++
++unsigned Sdl_Warmup_Deferred_This_Frame()
++{
++	return s_deferredThisFrame;
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.h
+new file mode 100644
+index 0000000..93a8600
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlWarmupBudget.h
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++#pragma once
++
++// (c46) The warm-up's per-frame build budget, shared by the program and
++// pipeline caches, the present pipelines and the stepper.
++//
++// A build is an indivisible SDL call -- a program compile or a pipeline
++// creation, ~40-75 ms -- so the warm-up's hard guarantee is a COUNT, not
++// a time: at most ONE pipeline/program build per presented frame.  The
++// budget is spent by Sdl_Warmup_Try_Build (called before a build is
++// attempted) and by Sdl_Warmup_Note_Build (for builds done outside the
++// caches: the post chain's pipelines); a frame that has spent its build
++// defers the rest (Sdl_Warmup_Note_Deferred) and retries them on the
++// next presented frame.  The budget resets on every presented frame
++// (SdlGpuFrame::Present calls Note_Presented_Frame); a discarded warm-up
++// render does NOT reset it, so the discarded render and the ordinary
++// frame after it share one budget.  With warm-up mode off every call
++// succeeds immediately and the counters stay zero: the budget costs
++// nothing outside a warm-up pass.
++//
++// The one-time feature pipelines are the documented exception: the ocean
++// (4 pipelines + 5 shaders) and the scene-depth pipeline (2 shaders +
++// 1 pipeline) are deferred whole while warm-up mode is on and build on
++// first use after it, and the post chain's pipelines are counted, not
++// gated (their retry behaviour is unknown).  Each fires at most once per
++// process on first use of its feature; none is ever skipped.
++//
++// Sdl_Warmup_Mode is also declared in dx11runtime.h (same signature) so
++// W3DDisplay can ask without the Render include path.
++bool Sdl_Warmup_Mode();
++void Sdl_Warmup_Set_Mode(bool warmup);
++/// Consume the frame's one build; true when warm-up mode is off, or when
++/// the frame has not built yet.  A build that then fails still spent it.
++bool Sdl_Warmup_Try_Build();
++/// Count a build done outside the caches (the post chain), so the rest of
++/// the frame defers like a cache build would.
++void Sdl_Warmup_Note_Build();
++/// Count a deferral this frame (a build the spent budget refused).
++void Sdl_Warmup_Note_Deferred();
++/// A frame was presented: a new build budget starts.
++void Sdl_Warmup_Note_Presented_Frame();
++/// Builds consumed and deferrals made in the current frame (the stepper's
++/// stage-clean check: a stage is clean when both are zero after its render).
++unsigned Sdl_Warmup_Builds_This_Frame();
++unsigned Sdl_Warmup_Deferred_This_Frame();
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
+index b55425c..64ee99e 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp
+@@ -366,9 +366,29 @@ void SdlGameEngine::serviceWindowsOS( void )
+ 	if (!m_sdlVideoStarted)
+ 		return;
+ 
++#if defined(__ANDROID__)
++	// (c46) Pump census: the gap since the last pump, and the events
++	// this drain takes, printed 1/s as [input] with the touch census.
++	// The gap's maximum over the second is the input latency the pump
++	// can add: a long update between pumps holds a tap that long.
++	static Uint64 s_lastPumpNs = 0, s_lastInputPrintNs = 0;
++	static unsigned s_maxPumpGapMs = 0;
++	const Uint64 pumpNowNs = SDL_GetTicksNS();
++	if (s_lastPumpNs != 0) {
++		const unsigned gapMs = (unsigned)((pumpNowNs - s_lastPumpNs) / 1000000ull);
++		if (gapMs > s_maxPumpGapMs)
++			s_maxPumpGapMs = gapMs;
++	}
++	s_lastPumpNs = pumpNowNs;
++	unsigned drained = 0;	///< the queue depth this drain took
++#endif
++
+ 	SDL_Event event;
+ 	while (SDL_PollEvent( &event ))
+ 	{
++#if defined(__ANDROID__)
++		++drained;
++#endif
+ 		switch (event.type)
+ 		{
+ 			case SDL_EVENT_QUIT:
+@@ -403,6 +423,18 @@ void SdlGameEngine::serviceWindowsOS( void )
+ 	}
+ #if defined(__ANDROID__)
+ 	SdlTouch_applyPendingCameraMotion();	// (C5) per-frame touch camera work: SdlTouch.h
++	// (c46) One [input] line a second: taps/drags that reached the
++	// game, raw finger events drained, the pump's worst gap, and the
++	// queue depth this drain took.  The counts are cumulative since
++	// launch; the gap and the queue are this second's.
++	if (pumpNowNs - s_lastInputPrintNs >= 1000000000ull) {
++		s_lastInputPrintNs = pumpNowNs;
++		fprintf(stderr, "[input] taps %llu drags %llu finger %llu/%llu/%llu pump gap max %u ms queue %u\n",
++			g_CensusTaps, g_CensusDrags, g_CensusFingerDown, g_CensusFingerMotion, g_CensusFingerUp,
++			s_maxPumpGapMs, drained);
++		fflush(stderr);
++		s_maxPumpGapMs = 0;
++	}
+ #endif
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
+index 6ae4387..5b7a427 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouch.cpp
+@@ -710,6 +710,14 @@ void pushPointerGone()
+ 
+ void pushMouseButton(GameMessage::Type type, float x, float y)
+ {
++	// (c46) Census: a button press that reached the game, so a tap
++	// that never arrived can be told from an order given and not
++	// obeyed.  Counted before the stream check: a press lost for no
++	// stream is still a press the game never saw.
++	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN
++		|| type == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN) {
++		++g_CensusTaps;
++	}
+ 	if (!TheMessageStream) {
+ 		return;
+ 	}
+@@ -805,6 +813,7 @@ void handleTouchEvent(SDL_Window *window, const SDL_Event &event)
+ 
+ 	switch (event.type) {
+ 	case SDL_EVENT_FINGER_DOWN:
++		++g_CensusFingerDown;	// (c46) raw finger counts, before any filtering
+ 		if (s_touch.phase == TouchState::IDLE || s_touch.phase == TouchState::MOMENTUM) {
+ 			// GeneralsX @bugfix Android port 03/08/2026 A finger landing
+ 			// directly on a GUI window (button, panel, etc.) skips the whole
+@@ -1019,6 +1028,7 @@ void handleTouchEvent(SDL_Window *window, const SDL_Event &event)
+ 		break;
+ 
+ 	case SDL_EVENT_FINGER_MOTION:
++		++g_CensusFingerMotion;	// (c46) raw finger counts, before any filtering
+ 		if (event.tfinger.fingerID == s_touch.finger1) {
+ 			s_touch.lastX = px;
+ 			s_touch.lastY = py;
+@@ -1100,6 +1110,7 @@ void handleTouchEvent(SDL_Window *window, const SDL_Event &event)
+ 					// TheMouse->m_dragTolerance -- both already exist and are
+ 					// shared with the desktop mouse path, same as
+ 					// PlaceEventTranslator above.
++					++g_CensusDrags;	// (c46) a selection drag began
+ 					GX_TRACE("handleTouchEvent: PENDING->SELECTING moved=%.2f anchor(%.2f,%.2f)\n",
+ 					         moved, s_touch.downX, s_touch.downY);
+ 					pushMousePosition(s_touch.downX, s_touch.downY);
+@@ -1162,6 +1173,9 @@ void handleTouchEvent(SDL_Window *window, const SDL_Event &event)
+ 
+ 	case SDL_EVENT_FINGER_UP:
+ 	case SDL_EVENT_FINGER_CANCELED:
++		// (c46) Raw FINGER_UP only: a cancel is not an up.
++		if (event.type == SDL_EVENT_FINGER_UP)
++			++g_CensusFingerUp;
+ 		if (event.tfinger.fingerID != s_touch.finger1 &&
+ 		    !(s_touch.phase == TouchState::TWOFINGER && event.tfinger.fingerID == s_touch.finger2)) {
+ 			break;
+@@ -1911,7 +1925,31 @@ void SdlTouch_handleEvent(SDL_Window *window, const SDL_Event &event)
+ 	handleTouchEvent(window, event);
+ }
+ 
++// (c46) Input census counters (SdlTouch.h): global scope, outside the
++// anonymous namespace above -- an extern inside an anonymous namespace
++// has internal linkage and never links (c41/c42).
++unsigned long long g_CensusTaps = 0, g_CensusDrags = 0;
++unsigned long long g_CensusFingerDown = 0, g_CensusFingerMotion = 0, g_CensusFingerUp = 0;
++
++// (c46) The draw-frame token for the once-per-frame camera-motion
++// guard: W3DDisplay::draw advances it at its entry, and the motion
++// applies only when it has advanced since the last application.
++static unsigned long long s_drawFrames = 0, s_motionAppliedAt = 0;
++
++void SdlTouch_noteDrawFrame()
++{
++	++s_drawFrames;
++}
++
+ void SdlTouch_applyPendingCameraMotion()
+ {
++	// (c46) Once per draw frame: the pump runs several times per frame
++	// now (execute top, draw entry/exit, after the cap wait), and the
++	// motion must still apply exactly once -- a second application in
++	// the same frame would double the pan velocity the coasting phase
++	// integrates.  A frame with no draw applies no motion.
++	if (s_drawFrames == s_motionAppliedAt)
++		return;
++	s_motionAppliedAt = s_drawFrames;
+ 	applyPendingCameraMotion();
+ }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
+index 5b4017b..9528926 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/SunShadowStaticMerge.cpp
+@@ -34,6 +34,11 @@
+ 
+ // The engine's own buffers cap at 65535 vertices a piece; a chunk stays under that with room.
+ static const UnsignedInt MERGE_CHUNK_MAX_VERTS = 60000;
++// (c46) Indices are 16-bit too: a chunk past 65535 indices truncates
++// the scratch size ((unsigned short)indices.size()) while the draw
++// copies frameIndices past it, and the baked vertex ids (base + local
++// index) wrap.  The cap is the same 65535 the index buffer holds.
++static const UnsignedInt MERGE_CHUNK_MAX_INDICES = 65535;
+ // A bake walks a whole model; a construction wave must not hitch the frame that starts it.
+ static const Int MERGE_MAX_BAKES_PER_FRAME = 3;
+ // A caster that failed to bake (animating, alpha-cut, skinned...) is retried this much later:
+@@ -304,6 +309,14 @@ Bool SunShadowStaticMergeClass::bake( RenderObjClass *robj, UnsignedInt frame )
+ 		++m_diag.rjTooBig;
+ 		return false;
+ 	}
++	// (c46) A sink too big for one chunk's index buffer is rejected,
++	// as an oversize vertex sink already is -- its indices would wrap
++	// the 16-bit ids and the scratch size alike.
++	if (sink.indices.size() > MERGE_CHUNK_MAX_INDICES)
++	{
++		++m_diag.rjTooBig;
++		return false;
++	}
+ 
+ 	// The chunk this caster's geometry joins: the last one with room, else a fresh one.
+ 	Chunk *chunk = NULL;
+@@ -311,7 +324,8 @@ Bool SunShadowStaticMergeClass::bake( RenderObjClass *robj, UnsignedInt frame )
+ 	if (!m_chunks.empty())
+ 	{
+ 		Chunk *last = m_chunks.back();
+-		if (last->verts.size() + sink.verts.size() <= MERGE_CHUNK_MAX_VERTS)
++		if (last->verts.size() + sink.verts.size() <= MERGE_CHUNK_MAX_VERTS
++			&& last->indices.size() + sink.indices.size() <= MERGE_CHUNK_MAX_INDICES)
+ 		{
+ 			chunk = last;
+ 			chunkIndex = (Int)m_chunks.size() - 1;
+@@ -485,8 +499,11 @@ Int SunShadowStaticMergeClass::flush()
+ 				|| chunk->scratch->Get_Index_Count() < (UnsignedInt)chunk->frameIndices.size())
+ 		{
+ 			REF_PTR_RELEASE( chunk->scratch );
++			// (c46) Sized from the frame's indices -- the amount the
++			// copy below writes -- not the baked total: the old size
++			// ((unsigned short)indices.size()) truncated past 65535.
+ 			chunk->scratch = NEW_REF( DX8IndexBufferClass,
+-				((unsigned short)chunk->indices.size(), DX8IndexBufferClass::USAGE_DYNAMIC) );
++				((unsigned short)chunk->frameIndices.size(), DX8IndexBufferClass::USAGE_DYNAMIC) );
+ 		}
+ 		{
+ 			DX8IndexBufferClass::WriteLockClass lock( chunk->scratch, D3DLOCK_DISCARD );
+@@ -498,8 +515,21 @@ Int SunShadowStaticMergeClass::flush()
+ 		}
+ 		DX8Wrapper::Set_Vertex_Buffer( chunk->vb );
+ 		DX8Wrapper::Set_Index_Buffer( chunk->scratch, 0 );
+-		DX8Wrapper::Draw_Triangles( 0, (UnsignedInt)chunk->frameIndices.size() / 3,
+-			0, (UnsignedInt)chunk->verts.size() );
++		// (c46) Sliced draws: Draw_Triangles takes its start index and
++		// polygon count as unsigned short, so one call covers at most
++		// 21845 triangles (65535 indices).  The bake cap keeps a chunk
++		// at or under 65535 indices, so the slices below are normally
++		// one call -- the loop is the guard, not the common path.
++		{
++			const UnsignedInt totalTris = (UnsignedInt)chunk->frameIndices.size() / 3;
++			for (UnsignedInt drawn = 0; drawn < totalTris; )
++			{
++				const UnsignedInt sliceTris = totalTris - drawn > 21845 ? 21845 : totalTris - drawn;
++				DX8Wrapper::Draw_Triangles( (unsigned short)(drawn * 3), (unsigned short)sliceTris,
++					0, (UnsignedInt)chunk->verts.size() );
++				drawn += sliceTris;
++			}
++		}
+ 	}
+ 	return m_queued;
+ }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
+index 3f62b89..632c724 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DVolumetricShadow.cpp
+@@ -1672,6 +1672,13 @@ void W3DVolumetricShadow::RenderMeshVolume(Int meshIndex, Int lightIndex, const
+ 	{	lastActiveVertexBuffer=vbSlot->m_VB->m_DX8VertexBuffer->Get_DX8_Vertex_Buffer();
+ 		m_pDev->SetStreamSource(0,lastActiveVertexBuffer,0,vertexSize);	//12 bytes per vertex.
+ 	}
++	// (c46) The stream's format: this draw never set the FVF, so the
++	// register held the previous draw's mesh format (e.g. 0x252, 44
++	// bytes) while the stream strides 12 -- every static volume
++	// refused on stride, the static shadow render failed, and the
++	// next frame retried the whole capture.  Set it here, as the
++	// bounds volume below already does for its own stream.
++	m_pDev->SetFVF(SHADOW_STATIC_VOLUME_FVF);
+ 
+ 	// The stream is set behind DX8Wrapper's back above, so the Direct3D 11 backend is told about it
+ 	// here.  Unconditionally, not only when the buffer changes: the backend's stream is set by
+@@ -1771,6 +1778,11 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
+ 		{	m_pDev->SetStreamSource(0,shadowVertexBufferD3D,0,vertexStride);
+ 			lastActiveVertexBuffer = shadowVertexBufferD3D;
+ 		}
++		// (c46) The stream's format, as in RenderMeshVolume above:
++		// without it the register holds the previous draw's mesh
++		// format while this stream strides 12, and the volume
++		// refuses on stride.
++		m_pDev->SetFVF(SHADOW_DYNAMIC_VOLUME_FVF);
+ 	}
+ 	Direct3D11_Mirror_Indices(shadowIndexTwin);
+ 	Direct3D11_Mirror_Transform(D3DTS_WORLD,(const float *)&mWorldTransposed);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 43370aa..956f3c5 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -39,6 +39,8 @@ static void drawFramerateBar(void);
+ #include "Platform/RenderEffects.h"
+ #include "Platform/RenderParticles.h"
+ #include "Platform/RenderPost.h"
++#include "Platform/RenderWarmup.h"	// (c46) load-time pipeline/texture warm-up, menu-first
++#include "GameLogic/TerrainLogic.h"
+ #include <stdlib.h>
+ #include <stdio.h>	// (v1.25.1) boot breadcrumbs on stderr, hunting the v1.25 startup SIGSEGV
+ #include <algorithm>
+@@ -60,6 +62,7 @@ static void drawFramerateBar(void);
+ #include "Common/GameEngine.h"
+ #include "GameClient/LookAtXlat.h"
+ #include "W3DDevice/GameClient/W3DTouchButtonImages.h"	// (C5 touch graft) procedural touch-mode button art
++#include "SdlDevice/GameClient/SdlTouch.h"	// (c46) SdlTouch_noteDrawFrame for the draw's entry pump
+ #include "Common/GlobalData.h"
+ #include "Common/Monitors.h"
+ #include "Common/OptionsCatalog.h"
+@@ -2228,7 +2231,7 @@ void W3DDisplay::calculateTerrainLOD( void )
+ 		TheTerrainRenderObject->adjustTerrainLOD(0);
+ 		for (i=0; i<NUM_SAMPLES; i++) {
+ 			Int64 startTime64 = getPerformanceCounter();
+-			// start render block
++		// start render block
+ 			updateViews();
+ 			if (WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ) ) == WW3D_ERROR_OK)
+ 			{	// draw all views of the world
+@@ -2641,6 +2644,342 @@ CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
+ 	return mode;
+ }
+ 
++// (c46) The warm-up, spread across presented frames.  1.31.11 froze the
++// phone exactly like 1.31.10 because the pass ran synchronously inside
++// draw(): five placements, the menu draw and the texture sweep back to
++// back on the main thread, up to 120 seconds with no present, no event
++// pump and no sleep -- the compositor starved until the whole phone hung.
++// The pass is now a stepper: one step per draw() call (one placement, the
++// menu draw, or one budgeted sweep chunk), and the draw then runs its
++// ordinary render block and presents, so the OS sees a presented frame
++// and the event pump runs between every two steps.  The warm-up never
++// runs inside a draw's render block, and a step never starts a second
++// placement in the same frame.
++//
++// Order is menu-first: stage 0 warms the menu's 2D pipelines (keys the
++// scene renders never touch), stages 1-5 the scene placements, stage 6
++// the texture sweep, stage 7 the finish.  Stages are a checklist, not a
++// skippable sequence: a stage repeats its step on the next presented
++// frame until its render comes back clean (no build and no deferral in
++// the frame), so a stage that deferred a build stays pending instead of
++// being skipped.  "Ready" is the UI stage clean AND one real menu frame
++// presented after it.
++//
++// The one thing a per-frame budget cannot bound is a single placement's
++// own doRender: the first render compiles every pipeline the scene
++// touches, and a render cannot be interrupted mid-way.  The per-frame
++// build budget caps what that render may build to ONE pipeline/program,
++// so the first placement's render defers the rest and retries them one
++// per presented frame -- the stall is one build per frame, not the whole
++// scene's builds at once.
++//
++// NO fence wait of any kind: if the in-flight cap is hit the step is
++// SKIPPED and retried next frame (FenceBusy), never aborted -- c44's
++// fence abort killed the menu draw in 1.31.12.  On total-budget expiry
++// (30 s of warming work) the pass is ABANDONED, never blocking: the game
++// proceeds with lazy builds (stable base behaviour).  The budget clock
++// pauses while the pass waits for a load (see the scene stages): a player
++// browsing the menu must not spend the match's warm-up budget.
++struct WarmupPassState
++{
++	Bool active;
++	Int stage;				// 0: menu, 1-5: placement index, 6: sweep, 7: finish
++	UnsignedInt warmStart;
++	Bool loadSeen;			// a load was observed since the pass was armed
++	Bool uiClean;			// the discarded menu draw came back clean
++	unsigned programsBefore, pipelinesBefore, texturesBefore;
++	unsigned pipeBefore, pipeDistinct;
++	double pipeBuildBefore, pipeCompileBefore;
++	unsigned renders, uiWarmed;
++	double sweepSpentMs;		// sweep slice spent so far, across frames
++	unsigned zeroSweepCalls;	// consecutive sweep calls that uploaded nothing new
++};
++static WarmupPassState s_warmupPass;
++static Bool s_warmupLoadSeen = FALSE;
++
++// The total warming budget: 30 s of work.  The clock starts when the
++// pass starts and pauses while it waits for a load.
++static const UnsignedInt WARMUP_BUDGET_MS = 30000;
++// The sweep's per-frame slice: a frame's warm-up work past this waits
++// for the next presented frame.  50 ms keeps the frames during the sweep
++// responsive without stretching the pass over hundreds of frames.
++static const double WARMUP_SWEEP_FRAME_MS = 50.0;
++
++static void warmupFinish( const char *why, Bool presentPipelines )
++{
++	if ( presentPipelines )
++		RenderWarmup::PresentPipelines();
++	unsigned programsAfter, pipelinesAfter, texturesAfter;
++	RenderWarmup::Counts( programsAfter, pipelinesAfter, texturesAfter );
++	fprintf( stderr, "[warmup] pipelines=%u programs=%u textures=%u in %u ms (renders=%u ui=%u swept=%u) %s\n",
++		pipelinesAfter - s_warmupPass.pipelinesBefore, programsAfter - s_warmupPass.programsBefore,
++		texturesAfter - s_warmupPass.texturesBefore, Clock_Milliseconds() - s_warmupPass.warmStart,
++		s_warmupPass.renders, s_warmupPass.uiWarmed, texturesAfter - s_warmupPass.texturesBefore, why );
++	unsigned pipeAfter = 0, pipeDistinctAfter = 0;
++	double pipeBuildAfter = 0.0, pipeCompileAfter = 0.0;
++	RenderWarmup::PipelineStats( pipeAfter, pipeDistinctAfter, pipeBuildAfter, pipeCompileAfter );
++	fprintf( stderr, "[pipeline] built %u distinct %u build-ms %.0f compile-ms %.0f\n",
++		pipeAfter - s_warmupPass.pipeBefore, pipeDistinctAfter, pipeBuildAfter - s_warmupPass.pipeBuildBefore,
++		pipeCompileAfter - s_warmupPass.pipeCompileBefore );
++	fflush( stderr );
++	RenderWarmup::SetWarmupMode( FALSE );
++	s_warmupPass.active = FALSE;
++	s_warmupLoadSeen = FALSE;
++}
++
++// One warm-up step.  Returns TRUE when the pass is finished (done or
++// abandoned); FALSE while steps remain -- the caller keeps warmupPending
++// and this runs again on the next draw(), after that draw's frame has
++// been presented and the event loop has run.
++static Bool runLoadWarmupStep( W3DView *primaryView )
++{
++	if ( !s_warmupPass.active )
++	{
++		s_warmupPass.warmStart = Clock_Milliseconds();
++		s_warmupPass.stage = 0;
++		s_warmupPass.loadSeen = s_warmupLoadSeen;
++		s_warmupPass.uiClean = FALSE;
++		s_warmupPass.renders = 0;
++		s_warmupPass.uiWarmed = 0;
++		s_warmupPass.sweepSpentMs = 0.0;
++		s_warmupPass.zeroSweepCalls = 0;
++		s_warmupPass.pipeBefore = 0;
++		s_warmupPass.pipeDistinct = 0;
++		s_warmupPass.pipeBuildBefore = 0.0;
++		s_warmupPass.pipeCompileBefore = 0.0;
++		RenderWarmup::Counts( s_warmupPass.programsBefore, s_warmupPass.pipelinesBefore, s_warmupPass.texturesBefore );
++		RenderWarmup::PipelineStats( s_warmupPass.pipeBefore, s_warmupPass.pipeDistinct,
++			s_warmupPass.pipeBuildBefore, s_warmupPass.pipeCompileBefore );
++		RenderWarmup::SetWarmupMode( TRUE );
++		s_warmupPass.active = TRUE;
++	}
++
++	// A load observed since the pass was armed latches: the scene stages
++	// run on the first in-game render pass after it, not only while the
++	// load screen is still up.
++	if ( s_warmupLoadSeen )
++		s_warmupPass.loadSeen = TRUE;
++
++	// A word for the OS before the step (a no-op on the POSIX backend;
++	// the presented frame after this draw() is what pumps events on
++	// Android).  The budget is checked before every step.
++	if ( TheGameEngine )
++		TheGameEngine->serviceWindowsOS();
++	const UnsignedInt elapsedMs = Clock_Milliseconds() - s_warmupPass.warmStart;
++	if ( elapsedMs >= WARMUP_BUDGET_MS )
++	{
++		warmupFinish( "(budget spent)", TRUE );
++		return TRUE;
++	}
++	// No fence wait of any kind in warm-up: the in-flight cap is hit,
++	// so skip this step and retry next frame.  The fence stays tracked;
++	// the poll releases it once the GPU signals it.
++	if ( RenderWarmup::FenceBusy() )
++		return FALSE;
++
++	// Stage 0: warm the menu itself, once, discarded: the menu's 2D
++	// pipelines are keys the scene renders never touch, and in 1.31.10
++	// the menu kept meeting them mid-frame, stalling the compositor.
++	// This draws the windows the shell has actually pushed, through the
++	// same draw the real frame uses -- no key of its own.  The stage is
++	// clean when the discarded draw builds nothing and defers nothing;
++	// it then waits one more frame, so the ordinary block presents one
++	// real menu frame, before the pass moves to the scene.  (In the
++	// shell the menu's own pipelines warm on the ordinary frames too,
++	// under the same one-build-per-frame budget while the pass runs.)
++	if ( s_warmupPass.stage == 0 )
++	{
++		if ( s_warmupPass.uiClean )
++		{
++			// The real menu frame was presented by the previous draw's
++			// ordinary block: the menu is ready.
++			++s_warmupPass.stage;
++			return FALSE;
++		}
++		if ( TheInGameUI == NULL )
++		{
++			// No UI to warm: vacuous, not a failed stage.
++			fprintf( stderr, "[warmup] ui: (no in-game UI)\n" );
++			fflush( stderr );
++			++s_warmupPass.stage;
++			return FALSE;
++		}
++		const unsigned buildsBefore = RenderWarmup::BuildsThisFrame();
++		const unsigned deferredBefore = RenderWarmup::DeferredThisFrame();
++		if ( WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK )
++		{
++			RenderPost::FinishFrame();
++			TheInGameUI->draw();
++			if ( TheMouse )
++				TheMouse->draw();
++			WW3D::End_Render( false );
++			RenderWarmup::DiscardFrame();
++			s_warmupPass.uiWarmed = 1;
++			const unsigned builds = RenderWarmup::BuildsThisFrame() - buildsBefore;
++			const unsigned deferred = RenderWarmup::DeferredThisFrame() - deferredBefore;
++			unsigned pNow, qNow, tNow;
++			RenderWarmup::Counts( pNow, qNow, tNow );
++			fprintf( stderr, "[warmup] ui: +%u pipelines +%u programs in %u ms (builds=%u deferred=%u)\n",
++				qNow - s_warmupPass.pipelinesBefore, pNow - s_warmupPass.programsBefore,
++				Clock_Milliseconds() - s_warmupPass.warmStart, builds, deferred );
++			fflush( stderr );
++			if ( builds == 0 && deferred == 0 )
++				s_warmupPass.uiClean = TRUE;
++		}
++		// A discarded draw that built or deferred, or a Begin_Render
++		// that failed, retries next frame: the stage stays pending.
++		return FALSE;
++	}
++
++	// Stages 1-5: one quadrant placement per presented frame.  A stage
++	// repeats the SAME placement until its render comes back clean
++	// (no build, no deferral in the frame); it never advances on a
++	// render that deferred.  The scene stages wait for a load: without
++	// one there is no match map to frame, and the budget clock pauses
++	// while waiting (warmStart is re-based), so a player browsing the
++	// menu does not spend the match's warm-up budget.
++	if ( s_warmupPass.stage >= 1 && s_warmupPass.stage <= 5 )
++	{
++		if ( !s_warmupPass.loadSeen )
++		{
++			s_warmupPass.warmStart = Clock_Milliseconds();
++			return FALSE;
++		}
++		const Int placement = s_warmupPass.stage - 1;
++		if ( W3DDisplay::m_3DScene && primaryView && primaryView->get3DCamera() && TheTerrainLogic )
++		{
++			Region3D extent;
++			TheTerrainLogic->getExtent( &extent );
++			const Real mapW = extent.width();
++			const Real mapH = extent.height();
++			if ( mapW > 0 && mapH > 0 )
++			{
++				CameraClass *viewCam = primaryView->get3DCamera();
++				Vector2 vpMin, vpMax;
++				viewCam->Get_Viewport( vpMin, vpMax );
++				const float aspect = viewCam->Get_Aspect_Ratio() > 0.1f ? viewCam->Get_Aspect_Ratio() : 1.0f;
++				const float vfov = DEG_TO_RADF( 55.0f );
++				const float hfov = 2.0f * atanf( tanf( vfov * 0.5f ) * aspect );
++				const float halfFov = ( hfov < vfov ? hfov : vfov ) * 0.5f;
++				const Real cx = ( extent.lo.x + extent.hi.x ) * 0.5f;
++				const Real cy = ( extent.lo.y + extent.hi.y ) * 0.5f;
++				const Real cz = extent.lo.z;
++				const Real radius = 0.5f * sqrtf( mapW * mapW + mapH * mapH );
++				const Real dist = radius / tanf( halfFov ) * 1.15f;
++				const float tilt = DEG_TO_RADF( 35.0f );	// from vertical, camera south of its target
++				struct Placement { Real x, y, d; };
++				const Placement placements[5] = {
++					{ cx, cy, dist },
++					{ cx - mapW * 0.25f, cy - mapH * 0.25f, dist * 0.55f },
++					{ cx + mapW * 0.25f, cy - mapH * 0.25f, dist * 0.55f },
++					{ cx - mapW * 0.25f, cy + mapH * 0.25f, dist * 0.55f },
++					{ cx + mapW * 0.25f, cy + mapH * 0.25f, dist * 0.55f },
++				};
++				CameraClass warmCam;
++				warmCam.Set_Viewport( vpMin, vpMax );
++				warmCam.Set_View_Plane( hfov, vfov );
++				warmCam.Set_Clip_Planes( 1.0f, placements[placement].d + radius * 2.0f + 1000.0f );
++				Matrix3D tm;
++				tm.Look_At( Vector3( placements[placement].x, placements[placement].y - placements[placement].d * sinf( tilt ), cz + placements[placement].d * cosf( tilt ) ),
++					Vector3( placements[placement].x, placements[placement].y, cz ), 0.0f );
++				warmCam.Set_Transform( tm );
++				// This one render is the pass's unboundable step: it
++				// compiles every pipeline the scene touches, and a render
++				// cannot be interrupted mid-way.  The per-frame build
++				// budget caps what it may build to one, so the rest
++				// defers and retries one per presented frame; the render
++				// runs alone in this frame, and the frame after it is
++				// presented before the same placement retries.
++				const unsigned buildsBefore = RenderWarmup::BuildsThisFrame();
++				const unsigned deferredBefore = RenderWarmup::DeferredThisFrame();
++				if ( WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK )
++				{
++					W3DDisplay::m_3DScene->setCustomPassMode( SCENE_PASS_DEFAULT );
++					W3DDisplay::m_3DScene->doRender( &warmCam );
++					RenderPost::FinishScene();
++					WW3D::End_Render( false );
++					RenderWarmup::DiscardFrame();
++					++s_warmupPass.renders;
++					const unsigned builds = RenderWarmup::BuildsThisFrame() - buildsBefore;
++					const unsigned deferred = RenderWarmup::DeferredThisFrame() - deferredBefore;
++					// One progress line per placement attempt: a placement
++					// that builds nothing new is visible as such, and a
++					// placement that takes seconds names itself instead of
++					// hiding in the pass total.
++					unsigned pNow, qNow, tNow;
++					RenderWarmup::Counts( pNow, qNow, tNow );
++					fprintf( stderr, "[warmup] placement %u: +%u pipelines +%u programs in %u ms (builds=%u deferred=%u)\n",
++						s_warmupPass.renders, qNow - s_warmupPass.pipelinesBefore, pNow - s_warmupPass.programsBefore,
++						Clock_Milliseconds() - s_warmupPass.warmStart, builds, deferred );
++					fflush( stderr );
++					if ( builds == 0 && deferred == 0 )
++						++s_warmupPass.stage;
++				}
++				// A render that built or deferred, or a Begin_Render that
++				// failed, retries the SAME placement next frame.
++			}
++			else
++			{
++				// No map extent to frame: vacuous, not a failed stage.
++				++s_warmupPass.stage;
++			}
++		}
++		else
++		{
++			// No scene, view, camera or terrain: vacuous, not a failed stage.
++			++s_warmupPass.stage;
++		}
++		return FALSE;
++	}
++
++	// Stage 6: the texture sweep, one budgeted chunk per presented frame.
++	// The sweep gets the rest of the budget: in 1.31.10 the renders ate
++	// the whole 20 seconds and the sweep starved at 1 texture.
++	if ( s_warmupPass.stage == 6 )
++	{
++		const double remainingMs = (double)WARMUP_BUDGET_MS - (double)( Clock_Milliseconds() - s_warmupPass.warmStart );
++		const double sliceLeftMs = remainingMs - s_warmupPass.sweepSpentMs;
++		if ( sliceLeftMs <= 0.0 )
++		{
++			++s_warmupPass.stage;
++			return FALSE;
++		}
++		const double callBudgetMs = sliceLeftMs > WARMUP_SWEEP_FRAME_MS ? WARMUP_SWEEP_FRAME_MS : sliceLeftMs;
++		unsigned pBefore, qBefore, tBefore;
++		RenderWarmup::Counts( pBefore, qBefore, tBefore );
++		double sweepMs = 0.0;
++		(void)RenderWarmup::SweepTextures( callBudgetMs, sweepMs );
++		s_warmupPass.sweepSpentMs += sweepMs;
++		unsigned pAfter, qAfter, tAfter;
++		RenderWarmup::Counts( pAfter, qAfter, tAfter );
++		// SweepTextures re-counts already-mirrored textures in its return,
++		// so progress here is the mirror's own uploaded count: two
++		// consecutive calls that upload nothing new end the sweep early
++		// (the background loader may still be feeding it; what is left
++		// warms on first use, as it did before 1.31.4).  A call whose
++		// whole slice went to the pending-load flush does NOT count as
++		// zero-progress: the flush is still working, not stuck.
++		if ( tAfter == tBefore && sweepMs < callBudgetMs )
++			++s_warmupPass.zeroSweepCalls;
++		else
++			s_warmupPass.zeroSweepCalls = 0;
++		if ( s_warmupPass.sweepSpentMs >= remainingMs || s_warmupPass.zeroSweepCalls >= 2 )
++			++s_warmupPass.stage;
++		return FALSE;
++	}
++
++	// Stage 7: finish -- the present pipelines, one build per presented
++	// frame, then the log line and mode off.  PresentPipelines is
++	// cap-aware: it returns false until all three are built, so the
++	// finish stage retries it each frame like any other stage.
++	if ( RenderWarmup::PresentPipelines() )
++	{
++		warmupFinish( "(done)", FALSE );
++		return TRUE;
++	}
++	return FALSE;
++}
++
+ void W3DDisplay::draw( void )
+ {
+ 	USE_PERF_TIMER(W3DDisplay_draw)
+@@ -2670,20 +3009,67 @@ void W3DDisplay::draw( void )
+ 		return;
+ 	}
+ 
++	// (c46) Pump at the draw's entry, after the no-device return: the
++	// frame that is about to be drawn reads input no older than the
++	// picture it goes into.  The draw-frame note advances first, so
++	// the camera motion applies once for this draw, at its entry, on
++	// the just-pumped input (SdlTouch guards it to one application
++	// per draw frame -- the pump itself runs several times a frame).
++#if defined(__ANDROID__)
++	SdlTouch_noteDrawFrame();
++#endif
++	if (TheGameEngine != NULL)
++		TheGameEngine->serviceWindowsOS();
++
+ #if defined(__ANDROID__)
+ 	// (1.31.3) Live dynamic resolution: when the quality governor moves the
+ 	// render scale, recompose at it through the ordinary mode path (the
+ 	// panel clamp inside setDisplayMode recomputes from the panel size).
+ 	// Five seconds between recomposes: the governor's own dwell already
+ 	// spaces its steps, this only keeps a resize from landing mid-load.
++	// (c46) A recompose is a display-mode set, so it runs only in a live
++	// match: never in the shell, never while the load screen is up,
++	// never while warmup is still building pipelines.  A pending scale
++	// is latched by Sdl_Governor_Scale_Changed/Applied -- it is not
++	// re-requested -- and a recompose that ever failed latches the
++	// scale off for the session (reverted to full by the failure path).
++	// One line per deferred/applied/failed recompose: a deferral logs
++	// only when its reason changes, not every frame it stays pending.
+ 	{
+ 		static UnsignedInt lastScaleRecompose = 0;
++		static float deferredScale = -1.0f;
++		static int deferredReason = -1;
+ 		const UnsignedInt nowMs = Clock_Milliseconds();
+-		if (Sdl_Governor_Scale_Changed() && nowMs - lastScaleRecompose > 5000)
+-		{
+-			lastScaleRecompose = nowMs;
+-			setDisplayMode( getWidth(), getHeight(), getBitDepth(), getWindowed() );
+-			Sdl_Governor_Scale_Applied();
++		const Bool inShellOrLoad = (TheGameLogic && TheGameLogic->isInShellGame())
++			|| (TheGlobalData && TheGlobalData->m_loadScreenRender);
++		const Bool inMatch = TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
++		if (Sdl_Governor_Scale_Changed()) {
++			const int reason = inShellOrLoad ? 1 : !inMatch ? 2 : Sdl_Warmup_Mode() ? 3 : Sdl_Governor_Recompose_Latched() ? 4 : 0;
++			if (reason != 0) {
++				if (Sdl_Render_Scale() != deferredScale || reason != deferredReason) {
++					deferredScale = Sdl_Render_Scale();
++					deferredReason = reason;
++					fprintf(stderr, "[governor] recompose deferred: scale %.2f pending (%s)\n", deferredScale,
++						reason == 1 ? "shell or load screen" : reason == 2 ? "not in a match" : reason == 3 ? "warmup active" : "recompose latched off");
++					fflush(stderr);
++				}
++			} else if (nowMs - lastScaleRecompose > 5000) {
++				lastScaleRecompose = nowMs;
++				deferredScale = -1.0f;
++				deferredReason = -1;
++				if (setDisplayMode(getWidth(), getHeight(), getBitDepth(), getWindowed())) {
++					Sdl_Governor_Scale_Applied();
++					fprintf(stderr, "[governor] recompose applied: scale %.2f\n", Sdl_Render_Scale());
++					fflush(stderr);
++				} else {
++					Sdl_Governor_Recompose_Failed();
++					fprintf(stderr, "[governor] recompose failed: setDisplayMode returned FALSE, scale reverted to full\n");
++					fflush(stderr);
++				}
++			}
++		} else {
++			deferredScale = -1.0f;
++			deferredReason = -1;
+ 		}
+ 	}
+ #endif
+@@ -3083,6 +3469,37 @@ AGAIN:
+ 		Int numRenderTargetPolygons=Debug_Statistics::Get_DX8_Polygons();
+ 		Int numRenderTargetVertices=Debug_Statistics::Get_DX8_Vertices();
+ 
++		// (c46) Load-time warm-up, menu-first: one step per draw(), not
++		// the whole pass -- the step runs, then this draw's ordinary
++		// render block presents, so a presented frame and the event pump
++		// sit between every two steps.  Armed in the shell with menus
++		// pushed (the UI stage warms the menu's 2D pipelines on the
++		// shell's own frames) and whenever a load is observed (the scene
++		// stages need the loaded map); consumed by the stepper reporting
++		// it finished or abandoned, or by the warm-up being off.  The
++		// load latch (s_warmupLoadSeen) is set here, on every draw that
++		// sees a load -- even one that does not render -- so a fast load
++		// is never missed.
++		{
++			static Bool warmupPending = FALSE;
++			const Bool loadingNow = TheGlobalData->m_loadScreenRender
++				|| ( TheGameLogic && ( TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave() ) );
++			if ( loadingNow )
++			{
++				warmupPending = TRUE;
++				s_warmupLoadSeen = TRUE;
++			}
++			else if ( TheGameLogic && TheGameLogic->isInShellGame() && TheShell && TheShell->getScreenCount() > 0 )
++				warmupPending = TRUE;
++			if ( warmupPending && !drawAgain && rendersThisPass()
++				&& TheGlobalData->m_breakTheMovie == FALSE && !TheGlobalData->m_disableRender
++				&& DX8Wrapper::_Get_D3D_Device() && DX8Wrapper::_Get_D3D_Device()->TestCooperativeLevel() == D3D_OK )
++			{
++				if ( !RenderWarmup::Enabled() || runLoadWarmupStep( primaryW3DView ) )
++					warmupPending = FALSE;
++			}
++		}
++
+ 		// start render block
+ 		if ( rendersThisPass() )
+ 		{
+@@ -3348,6 +3765,11 @@ AGAIN:
+ 		goto AGAIN;
+ 	}
+ #endif
++	// (c46) Pump at the draw's exit: the input this frame's draw just
++	// consumed is drained before the cap wait, so the next pass reads
++	// input no older than the picture it goes into.
++	if (TheGameEngine != NULL)
++		TheGameEngine->serviceWindowsOS();
+ }  // end draw
+ 
+ #define LETTER_BOX_FADE_TIME	1000.0f		///1000 ms.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DRoadBuffer.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DRoadBuffer.cpp
+index c9fcae7..0b98bc4 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DRoadBuffer.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DRoadBuffer.cpp
+@@ -1040,7 +1040,9 @@ void W3DRoadBuffer::loadLit4PtSection(RoadSegment *pRoad, UnsignedShort *ib, Ver
+ 				j = 0;
+ 				k = 0;
+ 				while (j<vCount-1 && k<vCount-1) {
+-					if (m_curNumRoadIndices >= m_maxRoadIndex) {
++					// A step writes up to six indices; the buffer's four spare entries do not
++					// cover a step that starts one short of the cap, so ask for the whole step.
++					if (m_curNumRoadIndices + 6 > m_maxRoadIndex) {
+ 						break;
+ 					}
+ 					UnsignedShort *curIb = ib+m_curNumRoadIndices;
+diff --git a/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+new file mode 100644
+index 0000000..a5dfd0e
+--- /dev/null
++++ b/GeneralsMD/Code/Libraries/Include/Platform/RenderWarmup.h
+@@ -0,0 +1,115 @@
++// (c46) Load-time pipeline/texture warm-up (PSO precaching), menu-first.
++//
++// A program is compiled, a pipeline built and a texture uploaded the first
++// time a draw needs them, which on the SDL backend is a 40-75 ms hitch
++// inside gameplay (one indivisible SDL call per build).  The disk caches
++// (SdlProgramCache, the ASTC cache) shorten repeat matches but cannot
++// remove a first match's driver-side pipeline builds or a first upload.
++// The warm-up spends that cost before the player sees it: the display
++// renders the menu and then the loaded scene through the ordinary draw
++// path and discards the frames, then sweeps every managed texture into
++// the GPU mirror, so the first presented gameplay frame finds its
++// programs, pipelines and textures already made.
++//
++// Hard guarantees (c46, the 10-agent decision):
++// - The stepper is driven ONLY by presented frames, never a loop inside
++//   draw(); at most ONE pipeline/program build per presented frame
++//   (SdlWarmupBudget.h: the budget is a count, not a time).
++// - NO fence wait of any kind in warm-up: the stepper polls
++//   SDL_QueryGPUFence only (FenceBusy) and SKIPS its step when the
++//   in-flight cap is hit, retrying next frame, never aborting.
++// - Stages are a checklist, not a skippable sequence: a failed stage
++//   stays pending and retries.  "Ready" = menu pipelines built AND one
++//   real menu frame presented.
++// - On total-budget expiry (30 s) the warm-up is ABANDONED, never
++//   blocking: the game proceeds with lazy builds (stable base behaviour).
++// - Off with ZH_WARMUP=0 or a gx-nowarmup.flag beside the run log
++//   (the prof.flag pattern).
++//
++// The display owns the orchestration (W3DDisplay::draw, first frame after
++// a map load); this seam is the device half.
++//
++// Documented bound: the per-frame build budget governs the caches, the
++// present pipelines and the stepper's own builds.  The one-time feature
++// pipelines are deferred, never skipped: the ocean (4 pipelines + 5
++// shaders) and the scene-depth pipeline (2 shaders + 1 pipeline) wait
++// whole while warm-up mode is on and build on first use after it, and
++// the post chain's pipelines are counted, not gated (their retry
++// behaviour is unknown), so Configure_Post can still build up to 8
++// pipelines in one warm-up frame.  Each fires at most once per process
++// on first use of its feature.
++#pragma once
++
++struct IDirect3DDevice9;
++
++namespace RenderWarmup {
++
++// Whether warm-up runs at all (checked once): ZH_WARMUP=0, or
++// gx-nowarmup.flag in ZH_USER_DATA_DIR or its parent, turns it off.
++bool Enabled();
++
++// Whether a warm-up pass is in progress right now (the stepper sets it
++// while it runs; the governor and the caches read it).  Not the same as
++// Enabled(): Enabled is the launch-time kill-switch, Mode is the pass.
++bool Mode();
++
++// Builds consumed and deferrals made in the current presented frame
++// (the stepper's stage-clean check: a stage is clean when both are zero
++// after its render).
++unsigned BuildsThisFrame();
++unsigned DeferredThisFrame();
++
++// Finish the frame just recorded without presenting it: the batch is
++// submitted (uploads and draws execute, so pipelines and copies are real)
++// and the post bookkeeping is reset exactly as a present resets it, but no
++// swapchain image is acquired and the quality governor is not fed -- a
++// warm frame is not a frame the player saw, and its cost must not move
++// the governor.  The draw census is drained for the same reason.
++void DiscardFrame();
++
++// Foreground-load every managed texture that is not loaded yet, then push
++// each 2D, non-render-target, non-dynamic texture through the GPU mirror
++// (ASTC transcode / disk-cache load happens here, inside the load).
++// Stops when budget_ms is spent; returns how many textures were warmed
++// and writes the milliseconds spent to spent_ms.  The pending-load flush
++// is budgeted too: if it does not drain inside the budget, this returns
++// 0 and the next frame retries it.
++unsigned SweepTextures(double budget_ms, double &spent_ms);
++
++// Build the present pass's pipelines (gamma, and the rotated variants the
++// swapchain's orientation may ask for) ahead of the first present, one
++// build per presented frame; true when all are built.
++bool PresentPipelines();
++
++// The caches' built counts, for the warm-up log line's before/after.
++void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures);
++
++// The [pipeline] census's counters: pipelines built, distinct pipeline
++// keys, milliseconds spent building pipelines, milliseconds spent
++// compiling programs.
++void PipelineStats(unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms);
++
++// Set or clear the pass (the stepper's start/finish/abandon).  Clearing
++// it also resets the per-frame build budget.
++void SetWarmupMode(bool warmup);
++
++// Whether the in-flight cap is hit and its oldest fence is still
++// unsignalled: the stepper skips its step this frame and retries on the
++// next presented frame, never waits, never releases an unsignalled fence.
++bool FenceBusy();
++
++#if !defined(_WIN32)
++bool Enabled(IDirect3DDevice9 *);
++bool Mode(IDirect3DDevice9 *);
++void DiscardFrame(IDirect3DDevice9 *);
++unsigned SweepTextures(IDirect3DDevice9 *, double budget_ms, double &spent_ms);
++bool PresentPipelines(IDirect3DDevice9 *);
++void Counts(IDirect3DDevice9 *, unsigned &programs, unsigned &pipelines, unsigned &textures);
++void PipelineStats(IDirect3DDevice9 *, unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms);
++void SetWarmupMode(IDirect3DDevice9 *, bool warmup);
++bool FenceBusy(IDirect3DDevice9 *);
++unsigned BuildsThisFrame(IDirect3DDevice9 *);
++unsigned DeferredThisFrame(IDirect3DDevice9 *);
++#endif
++
++} // namespace RenderWarmup
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 6c07299..4d74e57 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -393,6 +393,15 @@ bool Sdl_Governor_Scale_Changed();
+ void Sdl_Governor_Scale_Applied();
+ void Sdl_Set_Governor_Render_Scale(float scale);
+ void Sdl_Set_Governor_Particle_Cap(int cap);
++// (c46) A governor recompose that failed: the display refused the scale,
++// so the scale reverts to full and the governor's render-scale lever is
++// latched off for the session (the post tier and particle cap still apply).
++void Sdl_Governor_Recompose_Failed();
++bool Sdl_Governor_Recompose_Latched();
++// (c46) Warmup mode (SdlWarmupBudget.cpp): pipelines/programs are being
++// built one per presented frame.  Declared here, with the other cross-TU
++// Sdl_ queries, so W3DDisplay can ask without the Render include path.
++bool Sdl_Warmup_Mode();
+ 
+ // The window's safe area (display cutout and gesture insets) as fractions of
+ // the window, per edge; zeros when the platform reports none. GXUiScale keeps
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp
+index fe77f2b..b5bb8e5 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8renderer.cpp
+@@ -1204,6 +1204,14 @@ struct Textures_Material_And_Shader_Booking_Struct
+ 				return false;
+ 			}
+ 		}
++		// (c46) The fixed arrays hold 64 combinations; a release build
++		// compiles the assert out and the write past the end corrupts
++		// whatever follows.  Refusing reads as "already booked" to the
++		// caller, which skips that polygon's category insert -- the mesh
++		// loses a texture category instead of corrupting memory.
++		if (added_type_count >= MAX_ADDED_TYPE_COUNT) {
++			return false;
++		}
+ 		WWASSERT(added_type_count<MAX_ADDED_TYPE_COUNT);
+ 		for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
+ 			added_textures[stage][added_type_count]=texs[stage];
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
+index 61cc0a9..a610b28 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.cpp
+@@ -104,6 +104,21 @@ void DX8TextureManagerClass::Add(TextureTrackerClass *track)
+ }
+ 
+ 
++// (c46) Visit every managed texture once, in list order.  The visitor
++// must not add or remove textures.
++void DX8TextureManagerClass::For_Each_Managed_Texture(void (*visit)(TextureBaseClass *texture, void *user), void *user)
++{
++	TextureTrackerListIterator it(&Managed_Textures);
++	while (!it.Is_Done()) {
++		TextureTrackerClass *track = it.Peek_Obj();
++		TextureBaseClass *texture = track ? track->Get_Texture() : NULL;
++		it.Next();
++		if (texture != NULL)
++			visit(texture, user);
++	}
++}
++
++
+ /***********************************************************************************************
+  * DX8TextureManagerClass::Remove -- Removes a texture from being managed                      *
+  *                                                                                             *
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
+index c214227..dafcd80 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8texman.h
+@@ -172,6 +172,10 @@ public:
+ 	static void Remove(TextureBaseClass *tex);
+ 	static void Release_Textures();
+ 	static void Recreate_Textures();
++	/// (c46) Visit every managed texture once, in list order.  The
++	/// visitor must not add or remove textures (the sweep's visitor
++	/// only requests foreground loads and mirrors them).
++	static void For_Each_Managed_Texture(void (*visit)(TextureBaseClass *texture, void *user), void *user);
+ private:
+ 	static TextureTrackerList Managed_Textures;
+ };
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+index 0428eda..3c15d42 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx8wrapper.cpp
+@@ -6129,6 +6129,86 @@ void BeforeTransparent() {
+ #endif
+ }
+ }
++
++#include "Platform/RenderWarmup.h"
++namespace RenderWarmup {
++bool Enabled() {
++#if defined(_WIN32)
++	return false; // the warm-up is the SDL backend's; Direct3D 11 keeps its own first-use costs
++#else
++	return Enabled(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++bool Mode() {
++#if defined(_WIN32)
++	return false;
++#else
++	return Mode(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++void DiscardFrame() {
++#if !defined(_WIN32)
++	DiscardFrame(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++unsigned SweepTextures(double budget_ms, double &spent_ms) {
++#if defined(_WIN32)
++	(void)budget_ms;
++	spent_ms = 0;
++	return 0;
++#else
++	return SweepTextures(DX8Wrapper::_Get_D3D_Device(), budget_ms, spent_ms);
++#endif
++}
++bool PresentPipelines() {
++#if defined(_WIN32)
++	return true;
++#else
++	return PresentPipelines(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++void Counts(unsigned &programs, unsigned &pipelines, unsigned &textures) {
++#if defined(_WIN32)
++	programs = pipelines = textures = 0;
++#else
++	Counts(DX8Wrapper::_Get_D3D_Device(), programs, pipelines, textures);
++#endif
++}
++void PipelineStats(unsigned &built, unsigned &distinct, double &build_ms, double &compile_ms) {
++#if defined(_WIN32)
++	built = distinct = 0;
++	build_ms = compile_ms = 0.0;
++#else
++	PipelineStats(DX8Wrapper::_Get_D3D_Device(), built, distinct, build_ms, compile_ms);
++#endif
++}
++void SetWarmupMode(bool warmup) {
++#if !defined(_WIN32)
++	SetWarmupMode(DX8Wrapper::_Get_D3D_Device(), warmup);
++#endif
++}
++bool FenceBusy() {
++#if defined(_WIN32)
++	return false;
++#else
++	return FenceBusy(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++unsigned BuildsThisFrame() {
++#if defined(_WIN32)
++	return 0;
++#else
++	return BuildsThisFrame(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++unsigned DeferredThisFrame() {
++#if defined(_WIN32)
++	return 0;
++#else
++	return DeferredThisFrame(DX8Wrapper::_Get_D3D_Device());
++#endif
++}
++}
+ #if !defined(_WIN32)
+ struct SdlMainViewSnapshot;
+ enum class SdlSceneCapturePhase;
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
+index 8aa7940..9aedc38 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/mesh.cpp
+@@ -667,12 +667,28 @@ int MeshClass::Get_Num_Polys(void) const
+ 	 pass takes never reads it, and the walk to it is three loads a mesh. */
+ static DX8FVFCategoryContainer * Peek_FVF_Container(DX8PolygonRendererList & renderers)
+ {
+-	return renderers.Peek_Head()->Get_Texture_Category()->Get_Container();
++	// (c46) An empty list, a renderer with no category, or a
++	// category with no container has no FVF container: return NULL
++	// and let the caller skip the pass, instead of chaining through
++	// the null.  A model whose registration produced no renderers
++	// reaches here with Peek_Head() NULL.
++	DX8PolygonRendererClass *head = renderers.Peek_Head();
++	if (head == NULL)
++		return NULL;
++	DX8TextureCategoryClass *category = head->Get_Texture_Category();
++	if (category == NULL)
++		return NULL;
++	return category->Get_Container();
+ }
+ 
+ void MeshClass::Render(RenderInfoClass & rinfo)
+ {
+ 	WWPROFILE("Mesh::Render");
++	// (c44) A mesh with no model has nothing to draw: the shadow-pass
++	// check and the sort level below both read Model unconditionally.
++	if (Model == NULL) {
++		return;
++	}
+ 	if (Is_Not_Hidden_At_All() == false) {
+ 		return;
+ 	}
+@@ -803,7 +819,9 @@ void MeshClass::Render(RenderInfoClass & rinfo)
+ 				MaterialPassClass * matpass = rinfo.Peek_Additional_Pass(i);
+ 				DX8FVFCategoryContainer * fvf_container = Peek_FVF_Container(Model->PolygonRendererList);
+ 
+-				if ((!Is_Translucent()) || (matpass->Is_Enabled_On_Translucent_Meshes())) {
++				// (c46) No container, no pass: the mesh registered
++				// nothing to put the material pass in.
++				if (fvf_container != NULL && ((!Is_Translucent()) || (matpass->Is_Enabled_On_Translucent_Meshes()))) {
+ 					
+ 					/*
+ 					** If the base pass for this mesh has been disabled, we have to make sure
+@@ -825,7 +843,12 @@ void MeshClass::Render(RenderInfoClass & rinfo)
+ 			*/
+ 			if (rendered_something && !lean_caster && Model->Get_Flag(MeshGeometryClass::SKIN)) {
+ 				//WWASSERT(dynamic_cast<DX8SkinFVFCategoryContainer *>(fvf_container) != NULL);
+-				static_cast<DX8SkinFVFCategoryContainer*>(Peek_FVF_Container(Model->PolygonRendererList))->Add_Visible_Skin(this);
++				// (c46) No container, no skin to process: the Peek
++				// above already returned NULL for an empty list.
++				DX8FVFCategoryContainer * skin_container = Peek_FVF_Container(Model->PolygonRendererList);
++				if (skin_container != NULL) {
++					static_cast<DX8SkinFVFCategoryContainer*>(skin_container)->Add_Visible_Skin(this);
++				}
+ 			}
+ 
+ 			/*
+@@ -996,7 +1019,14 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
+ 			/*
+ 			** Render
+ 			*/
+-			int vertex_offset = Model->PolygonRendererList.Peek_Head()->Get_Vertex_Offset();
++			// (c46) A model whose list is empty has no renderer to draw
++			// from: the vertex offset below reads the head's, and there
++			// is no pass to install without one.
++			DX8PolygonRendererClass * head_renderer = Model->PolygonRendererList.Peek_Head();
++			if (head_renderer == NULL) {
++				return;
++			}
++			int vertex_offset = head_renderer->Get_Vertex_Offset();
+ 			pass->Install_Materials();
+ 			
+ 			DX8Wrapper::Set_Transform(D3DTS_WORLD,Get_Transform());
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.cpp
+index 68b52ef..82392d1 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.cpp
+@@ -869,6 +869,15 @@ void TextureLoader::Request_Foreground_Loading(TextureBaseClass *tc)
+ 
+ 
+ void TextureLoader::Flush_Pending_Load_Tasks(void)
++{
++	bool done = false;
++	Flush_Pending_Load_Tasks_Budgeted(1.0e9, done);
++}
++
++// (c46) The budgeted flush: drains the pending load tasks for at most
++// budget_ms, then stops; done reports whether the queues drained inside
++// the budget.
++void TextureLoader::Flush_Pending_Load_Tasks_Budgeted(double budget_ms, bool &done)
+ {
+ 	// This function can only be called from the main thread.
+ 	// (Only the main thread can make the DX8 calls necessary
+@@ -877,13 +886,15 @@ void TextureLoader::Flush_Pending_Load_Tasks(void)
+ 	// want to set a bool that is checked by Update().
+ 	WWASSERT(Is_DX8_Thread());
+ 
++	const unsigned long started = Clock_Milliseconds();
++	done = false;
+ 	for (;;) {
+-		bool done = false;
++		bool empty = false;
+ 
+ 		{
+ 			// we have no pending load tasks when both queues are empty
+ 			// and the background thread is not processing a texture.
+-			
++
+ 			// Grab the background lock. Once we're holding it, we
+ 			// know that the background thread is not processing any
+ 			// textures.
+@@ -894,11 +905,18 @@ void TextureLoader::Flush_Pending_Load_Tasks(void)
+ 			// the foreground lock) or never give the background thread
+ 			// a chance to empty its queue.
+ 			FastCriticalSectionClass::LockClass background_lock(_BackgroundCriticalSection);
+-			done = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty();
++			empty = _BackgroundQueue.Is_Empty() && _ForegroundQueue.Is_Empty();
+ 		}
+ 
+ 		// exit loop if no entries in list
+-		if (done) {
++		if (empty) {
++			done = true;
++			break;
++		}
++
++		// the budget is spent: stop and report that the queues did
++		// not drain (the caller retries on the next frame)
++		if ((double)(Clock_Milliseconds() - started) >= budget_ms) {
+ 			break;
+ 		}
+ 
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.h
+index df6ef0a..d29f4e5 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/textureloader.h
+@@ -86,6 +86,12 @@ public:
+ 	static void Request_Foreground_Loading(TextureBaseClass* tc);
+ 
+ 	static void	Flush_Pending_Load_Tasks(void);
++	/// (c46) The budgeted flush: drains the pending load tasks for at
++	/// most budget_ms, then stops; done reports whether the queues
++	/// drained inside the budget.  The warm-up's sweep calls this with
++	/// the frame's remaining slice, so a big texture queue never blocks
++	/// a frame the way the unbudgeted flush would.
++	static void	Flush_Pending_Load_Tasks_Budgeted(double budget_ms, bool &done);
+ 	static void Update(void(*network_callback)(void) = NULL);
+ 
+ 	// returns true if current thread of execution is allowed to make DX8 calls.
+diff --git a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+index 5069b89..185809c 100644
+--- a/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
++++ b/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp
+@@ -7127,21 +7127,36 @@ int main()
+ 	CHECK(Sdl_Choose_Present_Mode(true, true, true) == SDL_GPU_PRESENTMODE_MAILBOX);
+ 	CHECK(Sdl_Choose_Present_Mode(false, false, true) == SDL_GPU_PRESENTMODE_VSYNC);
+ 	CHECK(Sdl_Choose_Present_Mode(false, true, true) == SDL_GPU_PRESENTMODE_IMMEDIATE);
+-	// The quality governor: over-budget windows step down one at a time with
+-	// a dwell between, quiet windows earn the step back only in threes.
++	// The quality governor (c46): the FRAME p95 is the metric, the
++	// acquire wait is a second trigger, and a step is spent only after
++	// two consecutive over-budget windows; quiet windows earn the step
++	// back only in threes, after a dwell.
+ 	{
+ 		SdlQualityGovernor::State governor = SdlQualityGovernor::Initial_State();
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.33) == SdlQualityGovernor::STEP_FULL);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+-		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.0, 1.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 3.0, 1.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 3.0, 1.0, 8.33) == SdlQualityGovernor::STEP_RENDER_75);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 3.0, 3.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 8.0, 8.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
++	}
++	// One over window is a hitch, not a scene; the acquire wait alone
++	// steps down; a frame over three budgets jumps two steps.
++	{
++		SdlQualityGovernor::State governor = SdlQualityGovernor::Initial_State();
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(governor, 20.0, 20.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		SdlQualityGovernor::State backpressured = SdlQualityGovernor::Initial_State();
++		CHECK(SdlQualityGovernor::Evaluate(backpressured, 8.0, 8.0, 5.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(backpressured, 8.0, 8.0, 5.0, 8.33) == SdlQualityGovernor::STEP_POST_REDUCED);
++		SdlQualityGovernor::State crushed = SdlQualityGovernor::Initial_State();
++		CHECK(SdlQualityGovernor::Evaluate(crushed, 30.0, 30.0, 1.0, 8.33) == SdlQualityGovernor::STEP_FULL);
++		CHECK(SdlQualityGovernor::Evaluate(crushed, 30.0, 30.0, 1.0, 8.33) == SdlQualityGovernor::STEP_POST_OFF);
+ 	}
+ 	// Model a backend that changes state before returning failure (Vulkan may
+ 	// fail while recreating its swapchain). A fallback must actively repair it.
