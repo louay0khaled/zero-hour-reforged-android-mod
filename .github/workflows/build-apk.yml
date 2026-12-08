@@ -499,6 +499,16 @@ jobs:
           grep -q "OPTION_ENUM, APPLY_SHELL_REBUILD, 0, TEXT_LANGUAGE_COUNT - 1" "$SRC/GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp"
           [ "$(grep -c 'Applies when you press Accept' "$SRC/GeneralsMD/Code/Data/Patch.str")" -ge 35 ]
           [ "$(grep -c 'يُطبّق عند الضغط على قبول' "$PWD/reforged-overlay/probe/data/arabic/Generals.str")" -ge 24 ]
+          set -e
+          # (c48-fix1) posixd3d9 carries no ww3d2/gameengine reference: the texture
+          # sweep lives in W3DDisplay.cpp, optional neighbours fall back weakly.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c48-fix1-selfcheck.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c48-fix1-selfcheck.patch"
+          grep -q "^unsigned PosixDevice9::Warmup_Sweep_Textures" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp"
+          ! grep -q "^unsigned PosixDevice9::Warmup_Sweep_Textures" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp"
+          ! grep -q "dx8texman.h" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp"
+          grep -q "__attribute__((weak)) void Direct3D11_Register_Post_Finish" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9WeakFallbacks.cpp"
+          grep -q "c48-fix1" "$SRC/GeneralsMD/Code/CMakeLists.txt"
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
       # build has been skipped since v1.20 and nothing else consumed them.

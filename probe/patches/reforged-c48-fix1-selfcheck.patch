@@ -1,0 +1,396 @@
+diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
+index b3e2412..d01d599 100644
+--- a/GeneralsMD/Code/CMakeLists.txt
++++ b/GeneralsMD/Code/CMakeLists.txt
+@@ -1857,6 +1857,14 @@ if(ZH_PLATFORM_POSIX)
+   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/(GpuParticlesUnsupported|ParticleGpuShader)\\.cpp$")
+   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
+     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render")
++  # (c48-fix1) W3DDisplay.cpp hosts the texture sweep's device half
++  # (PosixDevice9::Warmup_Sweep_Textures), which walks WW3D2's texture
++  # manager; it moved out of posixd3d9 so that library carries no ww3d2
++  # reference (the frame selfcheck links posixd3d9 without ww3d2).  The
++  # sweep includes the device headers, so this one file sees the Render
++  # dir the same way SdlGpuParticlesAdapter.cpp does.
++  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render")
+   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/DX11GpuParticles\\.cpp$")
+   # The reach overlay's Direct3D 11 pass; W3DReachOverlay.cpp calls it only on Windows and draws the
+   # fixed-function sheet without it.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+index ae62d81..69520e2 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+@@ -18,14 +18,21 @@
+ 
+ /*
+ ** (c46) The device half of the load-time warm-up (Platform/RenderWarmup.h):
+-** discarded frames, the texture sweep, the present pipelines, and the
+-** caches' counts for the log line.  The display renders the menu, then the
+-** loaded scene, through the ordinary draw path; everything a draw would
+-** have compiled or uploaded on first use happens then, under the same keys
+-** gameplay draws hit later -- the warm-up never builds a key of its own.
+-** The per-frame build budget (SdlWarmupBudget.h) is the hard guarantee:
+-** at most one pipeline/program build per presented frame, and no fence
+-** wait of any kind -- the stepper polls and skips instead.
++** discarded frames, the present pipelines, and the caches' counts for the
++** log line.  The display renders the menu, then the loaded scene, through
++** the ordinary draw path; everything a draw would have compiled or uploaded
++** on first use happens then, under the same keys gameplay draws hit later
++** -- the warm-up never builds a key of its own.  The per-frame build
++** budget (SdlWarmupBudget.h) is the hard guarantee: at most one
++** pipeline/program build per presented frame, and no fence wait of any
++** kind -- the stepper polls and skips instead.
++**
++** (c48-fix1) The texture sweep (PosixDevice9::Warmup_Sweep_Textures and its
++** RenderWarmup::SweepTextures wrapper) lives in W3DDisplay.cpp, not here:
++** the sweep walks WW3D2's texture manager and loader, and posixd3d9 must
++** not reference ww3d2 -- the frame selfcheck links posixd3d9 without
++** ww3d2 under --no-undefined, and ww3d2 already PUBLIC-links posixd3d9,
++** so a reference back is a cycle only the game link tolerates.
+ */
+ 
+ #include "PosixDevice9.h"
+@@ -35,16 +42,10 @@
+ #include "SdlResourceMirror.h"
+ #include "SdlWarmupBudget.h"
+ #include "Platform/RenderWarmup.h"
+-#include "dx8texman.h"
+-#include "texture.h"
+-#include "textureloader.h"
+-
+-#include <SDL3/SDL.h>
+ 
+ #include <cstdio>
+ #include <cstdlib>
+ #include <string>
+-#include <vector>
+ 
+ namespace {
+ 
+@@ -82,18 +83,6 @@ bool warmup_enabled()
+ 	return enabled != 0;
+ }
+ 
+-void collect_texture(TextureBaseClass *tex, void *context)
+-{
+-	if (tex != NULL) {
+-		static_cast<std::vector<TextureBaseClass *> *>(context)->push_back(tex);
+-	}
+-}
+-
+-double elapsed_ms(Uint64 start_ns)
+-{
+-	return (double)(SDL_GetTicksNS() - start_ns) / 1.0e6;
+-}
+-
+ } // namespace
+ 
+ void PosixDevice9::Warmup_Discard_Frame()
+@@ -116,67 +105,6 @@ void PosixDevice9::Warmup_Discard_Frame()
+ 	TimingDrawMs = 0.0;
+ }
+ 
+-unsigned PosixDevice9::Warmup_Sweep_Textures(double budget_ms, double &spent_ms)
+-{
+-	spent_ms = 0.0;
+-	if (Gpu == NULL || Mirrors == NULL) {
+-		return 0;
+-	}
+-	const Uint64 start = SDL_GetTicksNS();
+-
+-	// Collect first: foreground loading creates D3D textures (and may retire
+-	// load tasks), and the sweep must not walk a list that is changing.
+-	std::vector<TextureBaseClass *> textures;
+-	DX8TextureManagerClass::For_Each_Managed_Texture(collect_texture, &textures);
+-
+-	// Load what the background loader has not reached yet, inside the load
+-	// rather than across the match's first minutes.  The flush drains the
+-	// queues the requests just fed (and whatever the background thread
+-	// still holds); it is budgeted (the frame's remaining slice), so a big
+-	// queue never blocks a frame -- if it does not drain, the sweep
+-	// reports 0 and the next frame retries it.
+-	for (TextureBaseClass *tex : textures) {
+-		if (!tex->Is_Initialized()) {
+-			TextureLoader::Request_Foreground_Loading(tex);
+-		}
+-	}
+-	bool flushDone = false;
+-	TextureLoader::Flush_Pending_Load_Tasks_Budgeted(budget_ms - elapsed_ms(start), flushDone);
+-	spent_ms = elapsed_ms(start);
+-	if (!flushDone) {
+-		return 0;
+-	}
+-
+-	unsigned warmed = 0;
+-	for (TextureBaseClass *tex : textures) {
+-		if (elapsed_ms(start) >= budget_ms) {
+-			break;
+-		}
+-		IDirect3DBaseTexture9 *base = tex->Peek_D3D_Base_Texture();
+-		if (base == NULL || base->GetType() != D3DRTYPE_TEXTURE) {
+-			continue;
+-		}
+-		// Render targets and depth textures are the GPU's own surfaces (the
+-		// mirror's Surface path owns them); dynamic textures change every
+-		// frame, so an upload now is stale before it is read.  Neither
+-		// gains anything from an early upload.
+-		D3DSURFACE_DESC desc;
+-		if (!Render_Succeeded(static_cast<IDirect3DTexture9 *>(base)->GetLevelDesc(0, &desc))
+-			|| (desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0) {
+-			continue;
+-		}
+-		std::string refusal;
+-		if (Mirrors->Texture(base, refusal) != NULL) {
+-			++warmed;
+-		}
+-	}
+-	// Submit the queued uploads now, so the copies are on the GPU before
+-	// the first presented frame records a draw against them.
+-	Gpu->Flush();
+-	spent_ms = elapsed_ms(start);
+-	return warmed;
+-}
+-
+ bool PosixDevice9::Warmup_Present_Pipelines()
+ {
+ 	// (c46) Cap-aware: each piece takes the frame's one build, so the
+@@ -229,12 +157,6 @@ void DiscardFrame(IDirect3DDevice9 *device)
+ 	}
+ }
+ 
+-unsigned SweepTextures(IDirect3DDevice9 *device, double budget_ms, double &spent_ms)
+-{
+-	spent_ms = 0.0;
+-	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Sweep_Textures(budget_ms, spent_ms) : 0;
+-}
+-
+ bool PresentPipelines(IDirect3DDevice9 *device)
+ {
+ 	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Present_Pipelines() : true;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9WeakFallbacks.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9WeakFallbacks.cpp
+new file mode 100644
+index 0000000..68b780e
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9WeakFallbacks.cpp
+@@ -0,0 +1,90 @@
++/*
++**	Copyright 2026 İlyas Akın
++**	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++** (c48-fix1) Weak fallbacks for posixd3d9's optional neighbours.
++**
++** posixd3d9 is the D3D9 device in d3d9.lib's place: it must link on its
++** own.  The frame selfcheck (and the other device selfchecks) link
++** posixd3d9 with only its declared dependencies under --no-undefined,
++** and ww3d2 already PUBLIC-links posixd3d9, so a hard reference from
++** here into ww3d2 or gameengine is a cycle only the game link
++** tolerates.  The 1.31.16 build failed on exactly that: four ww3d2
++** symbols referenced by the texture sweep, which has since moved to
++** W3DDisplay.cpp (the sweep needs WW3D2's texture manager for real).
++**
++** What remains here is the same class in miniature: device code that
++** asks its neighbours questions -- the DX11 runtime's post/lights
++** snapshots and registrations, the scene's cull counters for the
++** [cull] log line, the governor's particle cap and logic-tick mean.
++** In the game every one of these has a strong definition (ww3d2's
++** dx11runtime_posix.cpp, scene.cpp, gameengine's GlobalData.cpp and
++** GameEngine.cpp) and the strong definition wins; these weak bodies
++** are never the ones that run.  In a device-only link there is no
++** runtime, no scene and no game to ask, and the honest answers are
++** the empty ones below: nothing registered, no lights, no culls
++** counted, a zero tick mean.  The fallbacks exist so that no
++** extraction of a posixd3d9 object can break a device-only link.
++*/
++
++#include "dx11post.h"
++#include "dx11runtime.h"
++#include "scene.h"
++
++// The DX11 runtime's post registrations: with no runtime to register
++// with, the post chain simply never runs (SdlPostChain::Attach still
++// configures from the empty snapshot below, which is post-off).
++__attribute__((weak)) void Direct3D11_Register_Post_Finish(Direct3D11PostFinishFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_Armed(Direct3D11PostArmedFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_Bloom_Armed(Direct3D11PostArmedFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_Heat_Armed(Direct3D11PostArmedFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_Occlude(Direct3D11PostOccludeFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_Sky(Direct3D11PostSkyFn) {}
++__attribute__((weak)) void Direct3D11_Register_Post_World_Ao(Direct3D11PostWorldAoFn) {}
++__attribute__((weak)) void Direct3D11_Register_Lights_Receiver(Direct3D11LightsReceiverFn) {}
++
++// The snapshots value-initialize: an empty chain and zero lights, the
++// same state the callers read while nothing is armed.
++__attribute__((weak)) void Direct3D11_Post_Snapshot(DX11PostParameters &parameters)
++{
++	parameters = DX11PostParameters();
++}
++
++__attribute__((weak)) void Direct3D11_Lights_Snapshot(DX11LightParameters &parameters)
++{
++	parameters = DX11LightParameters();
++}
++
++// The option bools the draw description is built from: off, the way a
++// scene that handed nothing over leaves them.
++__attribute__((weak)) bool Direct3D11_Hemi_Ambient() { return false; }
++__attribute__((weak)) bool Direct3D11_Soft_Particles_Allowed() { return false; }
++
++// The [cull] census line's counters: no scene, no culls counted.
++__attribute__((weak)) void SimpleSceneClass::Cull_Counts(unsigned long long &tested,
++	unsigned long long &rejected, unsigned long long &forced, unsigned long long &visible)
++{
++	tested = rejected = forced = visible = 0;
++}
++
++// The governor's gameengine neighbours (PosixDevice9Timing.cpp): the
++// particle cap has nowhere to land and the logic tick has no mean
++// while no game is running.
++__attribute__((weak)) void Sdl_Set_Governor_Particle_Cap(int) {}
++
++extern "C" __attribute__((weak)) float TheBenchLogicTickMeanMS = 0.0f;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 8b9ecba..3183ec7 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -40,6 +40,24 @@ static void drawFramerateBar(void);
+ #include "Platform/RenderParticles.h"
+ #include "Platform/RenderPost.h"
+ #include "Platform/RenderWarmup.h"	// (c46) load-time pipeline/texture warm-up, menu-first
++#if !defined(_WIN32)
++// (c48-fix1) The texture sweep's device half lives below (before the
++// warm-up stepper state): it walks WW3D2's texture manager and loader,
++// so it cannot live in posixd3d9 -- the frame selfcheck links posixd3d9
++// without ww3d2 under --no-undefined, and ww3d2 already PUBLIC-links
++// posixd3d9.  This file hosts it because the stepper here is the sweep's
++// only caller: any link that can reach the sweep extracts this object
++// first, so dx8wrapper's call to the device overload always resolves.
++#include "PosixDevice9.h"
++#include "SdlGpuFrame.h"
++#include "SdlResourceMirror.h"
++#include "dx8texman.h"
++#include "texture.h"
++#include "textureloader.h"
++#include <SDL3/SDL.h>
++#include <string>
++#include <vector>
++#endif
+ #include "GameLogic/TerrainLogic.h"
+ #include <stdlib.h>
+ #include <stdio.h>	// (v1.25.1) boot breadcrumbs on stderr, hunting the v1.25 startup SIGSEGV
+@@ -2702,6 +2720,100 @@ CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
+ // proceeds with lazy builds (stable base behaviour).  The budget clock
+ // pauses while the pass waits for a load (see the scene stages): a player
+ // browsing the menu must not spend the match's warm-up budget.
++#if !defined(_WIN32)
++// (c48-fix1) The texture sweep, moved from PosixDevice9Warmup.cpp (see the
++// include note at the top of this file).  The body is unchanged: collect
++// the managed textures, foreground-load what the background loader has
++// not reached inside the frame's budget slice, then push each eligible
++// texture through the GPU mirror and flush the uploads.
++namespace {
++
++void collect_texture(TextureBaseClass *tex, void *context)
++{
++	if (tex != NULL) {
++		static_cast<std::vector<TextureBaseClass *> *>(context)->push_back(tex);
++	}
++}
++
++double elapsed_ms(Uint64 start_ns)
++{
++	return (double)(SDL_GetTicksNS() - start_ns) / 1.0e6;
++}
++
++} // namespace
++
++unsigned PosixDevice9::Warmup_Sweep_Textures(double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	if (Gpu == NULL || Mirrors == NULL) {
++		return 0;
++	}
++	const Uint64 start = SDL_GetTicksNS();
++
++	// Collect first: foreground loading creates D3D textures (and may retire
++	// load tasks), and the sweep must not walk a list that is changing.
++	std::vector<TextureBaseClass *> textures;
++	DX8TextureManagerClass::For_Each_Managed_Texture(collect_texture, &textures);
++
++	// Load what the background loader has not reached yet, inside the load
++	// rather than across the match's first minutes.  The flush drains the
++	// queues the requests just fed (and whatever the background thread
++	// still holds); it is budgeted (the frame's remaining slice), so a big
++	// queue never blocks a frame -- if it does not drain, the sweep
++	// reports 0 and the next frame retries it.
++	for (TextureBaseClass *tex : textures) {
++		if (!tex->Is_Initialized()) {
++			TextureLoader::Request_Foreground_Loading(tex);
++		}
++	}
++	bool flushDone = false;
++	TextureLoader::Flush_Pending_Load_Tasks_Budgeted(budget_ms - elapsed_ms(start), flushDone);
++	spent_ms = elapsed_ms(start);
++	if (!flushDone) {
++		return 0;
++	}
++
++	unsigned warmed = 0;
++	for (TextureBaseClass *tex : textures) {
++		if (elapsed_ms(start) >= budget_ms) {
++			break;
++		}
++		IDirect3DBaseTexture9 *base = tex->Peek_D3D_Base_Texture();
++		if (base == NULL || base->GetType() != D3DRTYPE_TEXTURE) {
++			continue;
++		}
++		// Render targets and depth textures are the GPU's own surfaces (the
++		// mirror's Surface path owns them); dynamic textures change every
++		// frame, so an upload now is stale before it is read.  Neither
++		// gains anything from an early upload.
++		D3DSURFACE_DESC desc;
++		if (!Render_Succeeded(static_cast<IDirect3DTexture9 *>(base)->GetLevelDesc(0, &desc))
++			|| (desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0) {
++			continue;
++		}
++		std::string refusal;
++		if (Mirrors->Texture(base, refusal) != NULL) {
++			++warmed;
++		}
++	}
++	// Submit the queued uploads now, so the copies are on the GPU before
++	// the first presented frame records a draw against them.
++	Gpu->Flush();
++	spent_ms = elapsed_ms(start);
++	return warmed;
++}
++
++namespace RenderWarmup {
++
++unsigned SweepTextures(IDirect3DDevice9 *device, double budget_ms, double &spent_ms)
++{
++	spent_ms = 0.0;
++	return device != NULL ? static_cast<PosixDevice9 *>(device)->Warmup_Sweep_Textures(budget_ms, spent_ms) : 0;
++}
++
++} // namespace RenderWarmup
++#endif // !defined(_WIN32)
++
+ struct WarmupPassState
+ {
+ 	Bool active;
