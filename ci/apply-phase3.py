@@ -10,8 +10,8 @@ lab):
     process, keeps the app's data in its own external folder
     (ZeroHourReforged/ on the shared storage, so saves survive an
     uninstall), writes the run log there automatically (a Settings
-    switch can turn it off), passes the game-text language to the
-    engine (-language + the Registry.ini Language line) and bridges
+    switch can turn it off), seeds Registry.ini once on a first run
+    (the game owns language from then on, c48b) and bridges
     the launcher's interface-size setting (GXUiScale in Options.ini)
     to the engine as GX_UI_SCALE.
   * The C3 test payload is GONE: no FrameCheckActivity, no tests
@@ -33,6 +33,15 @@ v1.30 delta (the only changes over the v1.29 script):
     honest classic-on note in the preset card;
   * RfxGameActivity gains the LAN multicast lock the engine's
     udp.cpp calls by name (committee appendix, section 334.4).
+
+c48b delta (owner order 2026-12-08): section 15 removes the app
+settings that are dead, duplicated in-game, or broken on the shipped
+engine -- every language control (the game owns language; the native
+c48b patch makes its options combo write Registry.ini too), the
+graphics preset, the render-scale control, the consumer-less
+control-scheme rows, the mouse-mode rows and the subtitles switch --
+and RfxGameActivity's boot language sync becomes a first-run seed.
+Text size, interface size and the bar cap stay exactly as they are.
 
 Layout: REFORGED_SRC (env) points at the MYSOREZ checkout; default is
 the parent of this overlay, matching apply-surgery.py/apply-phase2.py.
@@ -97,10 +106,10 @@ import android.util.Log;
  * CMake patch. This activity hands it what a desktop launch would:
  * the install root (the game folder the owner picked in this
  * launcher, passed as -root; PosixMain chdir()s there itself), the
- * fork's data overlay (-overlay), the game-text language the owner
- * picked in the launcher (-language, with Registry.ini synced to
- * the same token so the engine's font/language files follow), and
- * a writable user-data directory (ZH_USER_DATA_DIR).
+ * fork's data overlay (-overlay), and a writable user-data
+ * directory (ZH_USER_DATA_DIR). Language is the game's own (c48b):
+ * its options combo writes TextLanguage + Registry.ini's Language,
+ * and this activity only seeds Registry.ini once when none exists.
  *
  * The user data lives in the app's OWN folder on the device storage,
  * ZeroHourReforged/User at the root of the shared storage (owner's
@@ -214,9 +223,14 @@ public class RfxGameActivity extends SDLActivity {
     }
 
     // ------------------------------------------------------------------
-    // Game-text language: -language for the string overlay, and
-    // Registry.ini for the engine's language/font file selection.
-    // Both follow the launcher's one game-text token (LocaleHelper).
+    // (c48b) Language belongs to the game.  The launcher carries no
+    // language setting and syncs nothing at boot: the in-game options
+    // combo writes TextLanguage and Registry.ini's Language (c48b,
+    // OptionsMenu), and both stand until the player changes them
+    // in-game again.  The one thing left here is a first-run seed: a
+    // user folder with no Registry.ini yet gets one, from the game's
+    // own TextLanguage when Options.ini already carries a pick, else
+    // from the device locale -- written once, never overwritten.
     // ------------------------------------------------------------------
 
     private static final String[] ENGINE_LANGUAGES = {
@@ -224,16 +238,53 @@ public class RfxGameActivity extends SDLActivity {
         "arabic"
     };
 
-    private String engineLanguageToken() {
+    private static int seedLanguageIndex(java.io.File userDir) {
         try {
-            String token = LocaleHelper.getGameTextToken(this);
-            if (token == null) return "english";
-            token = token.trim().toLowerCase(java.util.Locale.US);
-            for (String known : ENGINE_LANGUAGES) {
-                if (known.equals(token)) return token;
+            java.io.File ini = new java.io.File(userDir, "Options.ini");
+            if (ini.isFile()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.FileReader(ini));
+                try {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        String[] parts = line.split("=", 2);
+                        if (parts.length == 2
+                                && parts[0].trim().equalsIgnoreCase("TextLanguage")) {
+                            int idx = Integer.parseInt(parts[1].trim());
+                            if (idx >= 0 && idx < ENGINE_LANGUAGES.length) return idx;
+                        }
+                    }
+                } finally {
+                    r.close();
+                }
             }
         } catch (Exception ignored) {}
-        return "english";
+        String lang = java.util.Locale.getDefault().getLanguage();
+        if ("ar".equals(lang)) return 6;
+        if ("tr".equals(lang)) return 1;
+        if ("de".equals(lang)) return 2;
+        if ("uk".equals(lang)) return 3;
+        if ("ru".equals(lang)) return 4;
+        if ("fr".equals(lang)) return 5;
+        return 0;
+    }
+
+    private void seedLanguageOnce(java.io.File userDir) {
+        try {
+            if (userDir == null) return;
+            java.io.File reg = new java.io.File(userDir, "Registry.ini");
+            if (reg.isFile()) return;
+            int index = seedLanguageIndex(userDir);
+            java.io.FileWriter w = new java.io.FileWriter(reg);
+            w.write("Language = " + ENGINE_LANGUAGES[index] + "\\n");
+            w.close();
+            java.io.File ini = new java.io.File(userDir, "Options.ini");
+            if (!ini.isFile()) {
+                java.io.FileWriter ow = new java.io.FileWriter(ini);
+                ow.write("TextLanguage = " + index + "\\n");
+                ow.close();
+            }
+        } catch (Exception ignored) {}
     }
 
     // The launcher's interface-size slider saves GXUiScale (percent) in
@@ -283,57 +334,11 @@ public class RfxGameActivity extends SDLActivity {
                             }
                         } catch (Exception ignored3) {}
                     }
-                    if (parts.length == 2
-                            && parts[0].trim().equalsIgnoreCase("GXRenderScale")) {
-                        try {
-                            int pct = Integer.parseInt(parts[1].trim());
-                            if (pct == 85 || pct == 75 || pct == 50) {
-                                Os.setenv("GX_RENDER_SCALE",
-                                    String.valueOf(pct), true);
-                            }
-                        } catch (Exception ignored4) {}
-                    }
                 }
             } finally {
                 r.close();
             }
         } catch (Exception ignored) {}
-    }
-
-    // Registry.ini lives in the user-data directory, in Options.ini's
-    // "key = value" form; the engine reads its "Language" key before
-    // anything else loads (registry.cpp). Keep every other line the
-    // file carries; set only the Language line, deterministically.
-    // The engine has two language selectors: the registry/-language
-    // token (CSF + fonts) and Options.ini's TextLanguage (the string
-    // overlay the in-game options combo edits).  Left apart, picking
-    // Arabic in the launcher and Arabic in the game produced different
-    // interfaces.  One launcher choice now writes both: TextLanguage
-    // takes the token's index in ENGINE_LANGUAGES, whose order is the
-    // engine's TEXT_LANGUAGE enum (english 0 .. arabic 6).
-    private boolean languageSyncedThisLaunch = false;
-
-    private boolean applyLanguageIfChanged(java.io.File userDir) {
-        try {
-            if (userDir == null) return false;
-            String token = engineLanguageToken();
-            java.io.File marker = new java.io.File(userDir, ".gx-language-applied");
-            String applied = null;
-            if (marker.isFile()) {
-                java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.FileReader(marker));
-                applied = r.readLine();
-                r.close();
-                if (applied != null) applied = applied.trim();
-            }
-            if (token.equals(applied)) return false;
-            syncRegistryLanguage(userDir, token);
-            syncTextLanguage(userDir, token);
-            java.io.FileWriter w = new java.io.FileWriter(marker);
-            w.write(token);
-            w.close();
-            return true;
-        } catch (Exception ignored) { return false; }
     }
 
     // (1.31.4) The fork defaults ClassicGraphics on (GlobalData), which
@@ -368,65 +373,19 @@ public class RfxGameActivity extends SDLActivity {
         } catch (Exception ignored) {}
     }
 
-    private void syncTextLanguage(java.io.File userDir, String token) {
-        try {
-            if (userDir == null) return;
-            int index = 0;
-            for (int i = 0; i < ENGINE_LANGUAGES.length; i++) {
-                if (ENGINE_LANGUAGES[i].equals(token)) { index = i; break; }
-            }
-            java.io.File ini = new java.io.File(userDir, "Options.ini");
-            StringBuilder out = new StringBuilder();
-            if (ini.isFile()) {
-                java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.FileReader(ini));
-                String line;
-                while ((line = r.readLine()) != null) {
-                    String t = line.trim();
-                    int eq = t.indexOf('=');
-                    String key = eq >= 0 ? t.substring(0, eq).trim() : t;
-                    if (key.equalsIgnoreCase("TextLanguage")) continue;
-                    out.append(line).append("\\n");
-                }
-                r.close();
-            }
-            out.append("TextLanguage = ").append(index).append("\\n");
-            java.io.FileWriter w = new java.io.FileWriter(ini);
-            w.write(out.toString());
-            w.close();
-        } catch (Exception ignored) {}
-    }
 
-    private void syncRegistryLanguage(java.io.File userDir, String token) {
-        try {
-            if (userDir == null) return;
-            java.io.File reg = new java.io.File(userDir, "Registry.ini");
-            StringBuilder out = new StringBuilder();
-            if (reg.isFile()) {
-                java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.FileReader(reg));
-                String line;
-                while ((line = r.readLine()) != null) {
-                    String t = line.trim();
-                    int eq = t.indexOf('=');
-                    String key = eq >= 0 ? t.substring(0, eq).trim() : t;
-                    if (key.equalsIgnoreCase("Language")) continue;
-                    out.append(line).append("\\n");
-                }
-                r.close();
-            }
-            out.append("Language = ").append(token).append("\\n");
-            java.io.FileWriter w = new java.io.FileWriter(reg);
-            w.write(out.toString());
-            w.close();
-        } catch (Exception ignored) {}
-    }
 
     @Override
     protected String[] getArguments() {
         String root = SetupActivity.getSavedGamePath(this);
         java.util.ArrayList<String> args = new java.util.ArrayList<>();
         args.add("-fullscreen");
+        // (c48b) Home's skip-intro switch reaches the engine that
+        // actually launches: only the parked stock activity passed
+        // -nologo before, so the switch did nothing in this build.
+        if (SetupActivity.isSkipIntroEnabled(this)) {
+            args.add("-nologo");
+        }
         args.add("-root");
         args.add(root == null ? "" : root);
         java.io.File odir = overlayDir();
@@ -434,11 +393,6 @@ public class RfxGameActivity extends SDLActivity {
                 && new java.io.File(odir, ".rfx-overlay-version").isFile()) {
             args.add("-overlay");
             args.add(odir.getAbsolutePath());
-        }
-        String token = engineLanguageToken();
-        if (languageSyncedThisLaunch && !"english".equals(token)) {
-            args.add("-language");
-            args.add(token);
         }
         return args.toArray(new String[0]);
     }
@@ -544,17 +498,11 @@ public class RfxGameActivity extends SDLActivity {
             }
         } catch (Exception ignored) {}
         applyInterfaceScale(userDir);
-        // (1.31.4) Change-only language sync.  The unconditional sync
-        // erased every in-game language pick at the next launch (the
-        // options combo writes TextLanguage + Registry Language, then
-        // this rewrote both from the launcher token before the engine
-        // read them -- 1.31.3 device verdict: in-game Arabic never
-        // takes effect).  Now the launcher token is applied only when
-        // it differs from the last applied one (.gx-language-applied);
-        // between launcher changes the in-game pick stands, and
-        // getArguments omits -language so the engine reads the
-        // Registry.ini the game itself maintains.
-        languageSyncedThisLaunch = applyLanguageIfChanged(userDir);
+        // (c48b) No language sync: the game owns language (its options
+        // combo writes TextLanguage + Registry.ini's Language, c48b).
+        // Only a first-run seed remains -- a user folder with no
+        // Registry.ini yet gets one, once, and it is never rewritten.
+        seedLanguageOnce(userDir);
         seedReforgedGraphics(userDir);
         // v1.26 law, unchanged: ZH_RENDER_SCALE is NOT set. The scaled
         // path renders the shell broken below 100 (v1.25 device
@@ -2753,12 +2701,8 @@ for _dead in ('TAB_TESTS', 'FrameCheckActivity', 'buildTestsPage',
         sys.exit('phase3: dead symbol survived the rebuild: ' + _dead)
 for _kept, _minimum in (('RfxGameActivity', 2), ('getSavedGamePath', 3),
                         ('buildRfxLogSection', 2),
-                        ('buildGfxPresetSection', 2),
                         ('buildLogSettingsSection', 2),
                         ('applyV129Migrations', 2),
-                        ('applyV130ClassicMigration', 2),
-                        ('ClassicGraphics', 3),
-                        ('setup_gfx_classic_on', 1),
                         ('nav_tab_settings', 1)):
     if _setup_src.count(_kept) < _minimum:
         sys.exit('phase3: kept symbol missing or too rare: ' + _kept)
@@ -3637,3 +3581,403 @@ for strings_xml in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))
 if count < 10:
     sys.exit(f'phase3: only {count} locale files carried nav_tab_reforged -- expected 10+')
 print(f'HD textures strings added to {count} locale files')
+
+# ---------------- 16) c48b settings cleanup (owner order 2026-12-08) ---
+# The app settings shrink to what is genuinely app-level and effective
+# on the shipped engine.  Removed: every language control (the game
+# owns language now -- its options combo writes TextLanguage and
+# Registry.ini's Language, c48b in OptionsMenu; RfxGameActivity only
+# seeds Registry.ini once), the graphics preset (duplicated by the
+# in-game Graphics options), the render-scale segmented control (dead
+# since c47 locked the scale at full), the control-scheme rows with
+# no consumer in this engine (attack_move, camera_high -- only
+# GXControlScheme::ARMY_BUTTONS is read, in GroupPanel), the
+# mouse-mode rows and the subtitles switch (their marker files are
+# never read by this engine), and the language-pack download/update
+# machinery that fed the removed pickers.  Kept untouched: text size,
+# interface size + bar cap (owner: keep as they are), theme, HD pack
+# downloads, the logging switch, and Home's skip-intro switch --
+# which c48b wires into RfxGameActivity's arguments, the one launch
+# path that never passed -nologo.
+def _c48b_read(path):
+    return open(path, encoding='utf-8').read()
+
+def _c48b_write(path, text):
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+def _c48b_replace(src, old, new, count=1, what=''):
+    n = src.count(old)
+    if n != count:
+        sys.exit('phase3 c48b: expected %d of %s, found %d: %r'
+                 % (count, what or 'anchor', n, old[:70]))
+    return src.replace(old, new)
+
+def _c48b_method_span(src, name):
+    m = re.search(r'^[ \t]*(?:private|protected|public|static)[^\n]*\b'
+                  + re.escape(name) + r'\s*\(', src, re.M)
+    if not m:
+        sys.exit('phase3 c48b: method not found: ' + name)
+    start = m.start()
+    # Strip the comment block glued directly above the signature.
+    lines = src[:start].split('\n')
+    i = len(lines) - 1
+    while i >= 0:
+        t = lines[i].strip()
+        if t.startswith('//'):
+            i -= 1
+            continue
+        if t.endswith('*/'):
+            j = i
+            while j >= 0 and '/*' not in lines[j]:
+                j -= 1
+            if j < 0:
+                break
+            i = j - 1
+            continue
+        break
+    start = len('\n'.join(lines[:i + 1])) + (1 if i >= 0 else 0)
+    brace = src.index('{', m.end())
+    depth = 0
+    j = brace
+    while True:
+        c = src[j]
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    end = j + 1
+    if end < len(src) and src[end] == '\n':
+        end += 1
+    return start, end
+
+def _c48b_remove_method(src, name):
+    start, end = _c48b_method_span(src, name)
+    return src[:start] + src[end:]
+
+def _c48b_replace_method(src, name, new_text):
+    start, end = _c48b_method_span(src, name)
+    return src[:start] + new_text + src[end:]
+
+_setup = _c48b_read(SETUP)
+
+# Home: the language shortcut row dies with the language card.
+_setup = _c48b_replace(_setup, '''        // v1.29: the only shortcuts Home carries -- language and
+        // the road to every other setting.
+        LinearLayout shortcuts = UiKit.card(page);
+        UiKit.listRow(shortcuts, R.drawable.ic_gzh_globe,
+            getString(R.string.setup_card_language),
+            getString(R.string.setup_home_shortcut_language_desc),
+            () -> showTab(TAB_INTERFACE));
+''', '''        // v1.29: the only shortcut Home carries -- the road to every
+        // setting (c48b: language lives in the game now).
+        LinearLayout shortcuts = UiKit.card(page);
+''', what='home language shortcut')
+
+# Settings tab: language card and graphics preset leave the page.
+_setup = _c48b_replace(_setup, '                buildLanguageSection(page);\n', '',
+                       what='language section call')
+_setup = _c48b_replace(_setup, '                buildGfxPresetSection(page);\n', '',
+                       what='gfx preset call')
+_setup = _c48b_replace(_setup, '        applyV130ClassicMigration();\n', '',
+                       what='v130 migration call')
+_setup = _c48b_replace(_setup, '        gameLanguageStatusView = null;\n', '',
+                       what='language status view reset')
+_setup = _c48b_replace(_setup, '''        updateGameLanguageStatusView();
+        maybeOfferLanguagePack();
+        maybeCheckLanguagePackUpdate();
+''', '', what='language status refresh')
+_setup = _c48b_replace(_setup, '''        // GeneralsX @feature Android port 04/10/2026 The text-language marker is checked against
+        // the data of the game about to start, which may not be the one it was last written for.
+''', '', what='launch language override comment')
+
+# The render-scale segmented control leaves the interface-size card;
+# the slider and the bar cap stay exactly as they are.
+_setup = _c48b_replace(_setup, '''        // v1.30.13: the render scale, the owner's smoothness setting
+        // beside the bar cap: the game renders at this share of the panel
+        // and the phone upscales it. Saved as GXRenderScale in
+        // Options.ini and bridged to the engine as GX_RENDER_SCALE.
+        // 100 is the panel itself -- the untouched picture.
+        UiKit.helpText(content, getString(R.string.setup_render_scale_label));
+        CharSequence[] renderScaleLabels = new CharSequence[] {
+            getString(R.string.setup_render_scale_full),
+            getString(R.string.setup_render_scale_85),
+            getString(R.string.setup_render_scale_75),
+            getString(R.string.setup_render_scale_50)
+        };
+        UiKit.segmented(content, renderScaleLabels, readRenderScaleIndex(), index ->
+            writeRenderScale(RENDER_SCALE_VALUES[index]));
+
+''', '', what='render scale control')
+
+# The control scheme keeps its one live switch.
+_setup = _c48b_replace_method(_setup, 'buildControlSchemeSection', '''    // (c48b) One switch survives the settings cleanup: the army
+    // selection buttons, the one control-scheme behaviour the shipped
+    // engine reads (GXControlScheme::ARMY_BUTTONS in GroupPanel).
+    // attack_move and camera_high had no consumer in this engine and
+    // the mouse-mode marker was never read, so their rows are gone;
+    // the file still writes every key explicitly, because an absent
+    // army_buttons key means ON to the engine.
+    private void buildControlSchemeSection(LinearLayout root) {
+        LinearLayout content = UiKit.card(root);
+        UiKit.sectionHeader(content, R.drawable.ic_gzh_sliders,
+            getString(R.string.setup_card_control_scheme), true);
+        final File file = new File(getFilesDir(), CONTROL_SCHEME_FILE);
+        final boolean[] state = readControlScheme(file);
+
+        SwitchCompat army = UiKit.switchRow(content,
+            getString(R.string.setup_switch_army_buttons),
+            getString(R.string.setup_switch_army_buttons_desc));
+        army.setChecked(state[1]);
+        army.setOnCheckedChangeListener((button, checked) -> {
+            state[1] = checked;
+            writeControlScheme(file, state);
+        });
+        UiKit.helpText(content, getString(R.string.setup_control_scheme_help));
+    }
+''')
+
+for _dead_method in (
+        'buildLanguageSection', 'updateGameLanguageStatusView',
+        'gameTextName', 'installedGameTextTokens',
+        'collectArchiveLanguages', 'onChangeGameTextLanguage',
+        'onChangeLanguage', 'migrateGameTextTokenFromMarker',
+        'applyGameLanguageOverride', 'gameHasTextFor',
+        'onDownloadLanguagePack', 'maybeOfferLanguagePack',
+        'maybeCheckLanguagePackUpdate', 'showLanguagePackUpdate',
+        'isOurLanguagePack', 'switchGameTextTo', 'sameFileContents',
+        'describeLanguagePackFailures', 'fetchLanguagePackList',
+        'fetchLanguagePackIndex', 'downloadLanguagePack',
+        'buildGfxPresetSection', 'writeGfxPreset',
+        'applyV130ClassicMigration', 'buildMouseModeRows',
+        'writeMouseMode', 'readMouseCursorPercent', 'controlSchemeIndex',
+        'subtitlesOn',
+        'writeSubtitlesMarker', 'readRenderScaleIndex',
+        'writeRenderScale'):
+    _setup = _c48b_remove_method(_setup, _dead_method)
+
+# Every remaining bare call to the deleted language override goes
+# (the folder-pick and launch paths); calls inside the deleted
+# methods already went with them.
+_setup = '\n'.join(_l for _l in _setup.split('\n')
+                    if _l.strip() != 'applyGameLanguageOverride();')
+
+for _dead_line in (
+        '    static final String MOUSE_MODE_MARKER = "mouse_mode";\n',
+        '    static final String SUBTITLES_MARKER = "subtitles";\n',
+        '    private static final String PREF_SUBTITLES = "subtitles_on";\n',
+        '    private TextView gameLanguageStatusView;\n',
+        '    private static boolean languagePackUpdateChecked;\n',
+        '    private static final long LANGPACK_CHECK_INTERVAL_MS = 12L * 60 * 60 * 1000;\n',
+        '    private static final String PREF_LANGPACK_OFFERED = "langpack_offered_";\n',
+        '    private boolean languagePackOfferShowing;\n',
+        '    private com.google.android.material.button.MaterialButton languagePackButton;\n',
+        '    private static final String[] GFX_PRESET_KEYS = { "Low", "Medium", "High", "Ultra" };\n',
+        '    private static final String[] RENDER_SCALE_VALUES = { "100", "85", "75", "50" };\n'):
+    _setup = _c48b_replace(_setup, _dead_line, '', what='dead field ' + _dead_line.strip()[:40])
+
+# Orphan comments of the removed language/subtitles machinery.
+_setup = _c48b_replace(_setup, '''    /** The marker the engine reads (GXSubtitles.h), written before every start. */
+''', '', what='subtitles marker comment')
+_setup = _c48b_replace(_setup, '''    // GeneralsX @feature Android port 13/07/2026 GitHub issue #4 follow-up:
+    // status line showing whether the launcher's chosen language is also
+    // being applied to the game's own text (see applyGameLanguageOverride()).
+''', '', what='language status comment')
+
+_c48b_write(SETUP, _setup)
+
+# (c48b, unslop review) Switch rows: the toggle carried no
+# accessible name and only the switch itself was tappable, so a
+# screen reader announced an unnamed switch and the touch target
+# was the switch alone.  Label the toggle from its title and let
+# the whole row toggle it.
+_uikit_path = os.path.join(JAVA_DIR, 'UiKit.java')
+_uikit = _c48b_read(_uikit_path)
+_uikit = _c48b_replace(_uikit, '''        MaterialSwitch toggle = new MaterialSwitch(c);
+''', '''        MaterialSwitch toggle = new MaterialSwitch(c);
+        toggle.setId(View.generateViewId());
+        titleView.setLabelFor(toggle.getId());
+''', what='switch label')
+_uikit = _c48b_replace(_uikit, '''        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dim(c, R.dimen.gzh_item_gap);
+        parent.addView(row, lp);
+        return toggle;
+''', '''        row.setOnClickListener(v -> toggle.toggle());
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dim(c, R.dimen.gzh_item_gap);
+        parent.addView(row, lp);
+        return toggle;
+''', what='switch row tap')
+_c48b_write(_uikit_path, _uikit)
+
+# The parked stock activity stops writing the subtitles marker.
+_gzh_path = os.path.join(JAVA_DIR, 'GeneralsZHActivity.java')
+_gzh = _c48b_read(_gzh_path)
+_gzh = _c48b_replace(_gzh, '        SetupActivity.writeSubtitlesMarker(this);\n', '',
+                     what='subtitles marker call')
+_c48b_write(_gzh_path, _gzh)
+
+# LocaleHelper: the launcher follows the phone's language; the game
+# text token machinery is gone with the pickers that fed it.
+_loc_path = os.path.join(JAVA_DIR, 'LocaleHelper.java')
+_loc = _c48b_read(_loc_path)
+_loc = _c48b_replace_method(_loc, 'wrap', '''    // (c48b) The launcher carries no language setting: it follows the
+    // phone's language, and resource resolution falls back to the
+    // un-suffixed values/ (English) where no values-<lang>/ matches.
+    // The game's language is the game's own (its options combo).
+    static Context wrap(Context base) {
+        return base;
+    }
+''')
+for _dead_method in ('getSavedLanguageTag', 'setSavedLanguageTag',
+                     'hasGameTextToken', 'getGameTextToken',
+                     'setGameTextToken', 'gameTextDisplayName',
+                     'gameDataLanguageFor', 'languagePackFor',
+                     'displayNameFor'):
+    _loc = _c48b_remove_method(_loc, _dead_method)
+_loc = _c48b_replace(_loc, '    static final String PREF_LANGUAGE_TAG = "language_tag";\n', '',
+                     what='language tag pref')
+_loc = _c48b_replace(_loc, '''    // GeneralsX @feature Android port 13/07/2026 Keep this in the same order
+    // shown in the Setup UI's language picker.
+    static final String[] SUPPORTED_TAGS = { "", "ar", "en", "ru", "de", "uk", "es", "zh", "fr", "ko", "pl", "pt-BR", "isv", "fa" };
+
+''', '', what='supported tags')
+_loc = _c48b_replace(_loc, '    static final String PREF_GAME_TEXT_TOKEN = "game_text_token";\n', '',
+                     what='game text token pref')
+_c48b_write(_loc_path, _loc)
+
+# Strings: every key that only the removed controls used leaves every
+# locale; the kept texts that named a removed control are rewritten.
+_C48B_DEAD_STRINGS = (
+    'setup_button_change_language', 'setup_button_download_langpack',
+    'setup_button_game_text_language', 'setup_card_gfx_preset',
+    'setup_card_language', 'setup_cursor_size_label',
+    'setup_game_text_default', 'setup_game_text_dialog_title',
+    'setup_game_text_none_found', 'setup_game_text_status',
+    'setup_game_text_status_default', 'setup_gfx_auto_first',
+    'setup_gfx_auto_note', 'setup_gfx_classic_on',
+    'setup_gfx_custom_note', 'setup_gfx_high', 'setup_gfx_low',
+    'setup_gfx_medium', 'setup_gfx_preset_help', 'setup_gfx_ultra',
+    'setup_home_shortcut_language_desc', 'setup_langpack_dialog_title',
+    'setup_langpack_done', 'setup_langpack_done_n',
+    'setup_langpack_downloading', 'setup_langpack_err_empty',
+    'setup_langpack_err_mkdir', 'setup_langpack_err_none_yet',
+    'setup_langpack_err_replace', 'setup_langpack_failed',
+    'setup_langpack_no_folder', 'setup_langpack_not_available',
+    'setup_langpack_offer_download', 'setup_langpack_offer_message',
+    'setup_langpack_offer_message_present', 'setup_langpack_offer_no',
+    'setup_langpack_offer_switch', 'setup_langpack_offer_title',
+    'setup_langpack_update_done', 'setup_langpack_update_message',
+    'setup_langpack_update_no', 'setup_langpack_update_title',
+    'setup_langpack_update_yes', 'setup_language_dialog_title',
+    'setup_language_game_status_default',
+    'setup_language_game_status_missing',
+    'setup_language_game_status_override', 'setup_language_help',
+    'setup_language_status', 'setup_language_system_default',
+    'setup_mouse_mode_help', 'setup_render_scale_50',
+    'setup_render_scale_75', 'setup_render_scale_85',
+    'setup_render_scale_full', 'setup_render_scale_label',
+    'setup_switch_attack_move', 'setup_switch_attack_move_desc',
+    'setup_switch_camera_high', 'setup_switch_camera_high_desc',
+    'setup_switch_mouse_mode', 'setup_switch_mouse_mode_desc',
+    'setup_switch_subtitles', 'setup_switch_subtitles_desc',
+)
+_C48B_TEXTS = {
+    'setup_control_scheme_help': {
+        'values': "Shows the army selection buttons (screen / map, planes, helicopters, ground) beside the control bar. Takes effect the next time the game starts.",
+        'values-ar': "يُظهر أزرار اختيار الجيش (الشاشة / الخريطة، الطائرات، المروحيات، الأرضية) بجانب شريط التحكم. يسري من تشغيل اللعبة التالي.",
+        'values-de': "Zeigt die Armee-Auswahlknöpfe (Bildschirm / Karte, Flugzeuge, Hubschrauber, Boden) neben der Steuerleiste. Wirkt ab dem nächsten Spielstart.",
+        'values-es': "Muestra los botones de selección del ejército (pantalla / mapa, aviones, helicópteros, tierra) junto a la barra de control. Se aplica la próxima vez que inicies el juego.",
+        'values-fa': "دکمه‌های انتخاب ارتش (صفحه / نقشه، هواپیما، بالگرد، زمینی) را کنار نوار کنترل نشان می‌دهد. از اجرای بعدی بازی اعمال می‌شود.",
+        'values-fr': "Affiche les boutons de sélection d'armée (écran / carte, avions, hélicoptères, sol) à côté de la barre de contrôle. Prend effet au prochain lancement du jeu.",
+        'values-ko': "조작 바 옆에 군대 선택 버튼(화면 / 지도, 항공기, 헬리콥터, 지상)을 표시합니다. 다음 게임 시작부터 적용됩니다.",
+        'values-pl': "Pokazuje przyciski wyboru armii (ekran / mapa, samoloty, helikoptery, ziemia) obok paska sterowania. Działa od następnego uruchomienia gry.",
+        'values-pt-rBR': "Mostra os botões de seleção do exército (tela / mapa, aviões, helicópteros, terra) ao lado da barra de controle. Vale a partir da próxima vez que o jogo iniciar.",
+        'values-ru': "Показывает кнопки выбора армии (экран / карта, самолёты, вертолёты, наземные) рядом с панелью управления. Действует со следующего запуска игры.",
+        'values-uk': "Показує кнопки вибору армії (екран / карта, літаки, вертольоти, наземні) поруч із панеллю керування. Діє з наступного запуску гри.",
+        'values-zh': "在控制栏旁显示军队选择按钮（屏幕 / 地图、飞机、直升机、地面）。下次启动游戏时生效。",
+        'values-b+isv': "Pokazuje knopy izbora armije (ekran / mapa, letadla, helikoptery, zemja) podle paneli upravljenja. Dejstvuje od sledujučego zapuska igry.",
+    },
+    'setup_interface_scale_note': {
+        'values': "The control bar grows as one whole piece, star button included, until its panels meet (about 1.25x on wide phones); menus grow to their own limits and the match lobby keeps its authored size. Size and bar limit apply from the next launch.",
+        'values-ar': "ينمو شريط التحكم كقطعة واحدة، زر النجمة معه، حتى تلتقي أجزاؤه (نحو 1.25x على الهواتف العريضة)؛ وتنمو القوائم حتى حدودها وتبقى ردهة المباراة بحجمها الأصلي. يسري الحجم وحدّ الشريط من التشغيل التالي.",
+        'values-de': "Die Steuerleiste wächst als ein Ganzes, Sternknopf eingeschlossen, bis ihre Teile sich treffen (etwa 1,25x auf breiten Telefonen); Menüs wachsen bis zu ihren eigenen Grenzen und die Match-Lobby behält ihre ursprüngliche Größe. Größe und Leistenlimit wirken ab dem nächsten Start.",
+        'values-es': "La barra de control crece como una sola pieza, botón de estrella incluido, hasta que sus paneles se tocan (unas 1,25x en teléfonos anchos); los menús crecen hasta sus propios límites y el vestíbulo de la partida conserva su tamaño original. El tamaño y el límite de la barra se aplican desde el próximo inicio.",
+        'values-fa': "نوار کنترل به‌صورت یک تکه، همراه با دکمه ستاره، بزرگ می‌شود تا بخش‌هایش به هم برسند (حدود 1.25 برابر در گوشی‌های پهن)؛ منوها تا حد خودشان بزرگ می‌شوند و لابی مسابقه اندازه اصلی‌اش را نگه می‌دارد. اندازه و حد نوار از اجرای بعدی اعمال می‌شوند.",
+        'values-fr': "La barre de contrôle grandit d'une seule pièce, bouton étoile compris, jusqu'à ce que ses panneaux se touchent (environ 1,25x sur les téléphones larges) ; les menus grandissent jusqu'à leurs propres limites et le salon de match garde sa taille d'origine. La taille et la limite de la barre s'appliquent au prochain lancement.",
+        'values-ko': "조작 바는 별 버튼을 포함해 한 덩어리로 커져 패널이 닿을 때까지 자랍니다(넓은 휴대폰에서 약 1.25배). 메뉴는 각자의 한계까지 커지고 매치 로비는 원래 크기를 유지합니다. 크기와 바 제한은 다음 실행부터 적용됩니다.",
+        'values-pl': "Pasek sterowania rośnie jako jedna całość, z przyciskiem gwiazdki włącznie, aż jego panele się zetkną (około 1,25x na szerokich telefonach); menu rosną do własnych granic, a lobby meczu zachowuje pierwotny rozmiar. Rozmiar i limit paska działają od następnego uruchomienia.",
+        'values-pt-rBR': "A barra de controle cresce como uma peça só, botão de estrela incluído, até os painéis se encontrarem (cerca de 1,25x em telefones largos); os menus crescem até seus próprios limites e o saguão da partida mantém o tamanho original. O tamanho e o limite da barra valem a partir do próximo início.",
+        'values-ru': "Панель управления растёт как единое целое, включая кнопку звезды, пока её части не встретятся (около 1,25x на широких телефонах); меню растут до своих пределов, а лобби матча сохраняет исходный размер. Размер и предел панели действуют со следующего запуска.",
+        'values-uk': "Панель керування росте як єдине ціле, включно з кнопкою зірки, доки її частини не зустрінуться (близько 1,25x на широких телефонах); меню ростуть до своїх меж, а лобі матчу зберігає початковий розмір. Розмір і межа панелі діють з наступного запуску.",
+        'values-zh': "控制栏作为一个整体放大，包括星形按钮，直到其面板相接（在宽屏手机上约为 1.25 倍）；菜单放大到各自的极限，比赛大厅保持原始大小。大小和栏高限制从下次启动起生效。",
+        'values-b+isv': "Panel upravljenja raste kako jedno celo, vključivši knopu zvezdy, dokud jego časti ne sretut sę (okolo 1,25x na širokyh telefonah); menu rastut do svoih granic, a lobbi matča sohranjaet izhodnyj razmer. Razmer i predel paneli dejstvujut od sledujučego zapuska.",
+    },
+    'setup_home_shortcut_controls_desc': {
+        'values': "Controls, size, theme and logs",
+        'values-ar': "التحكم والحجم والمظهر والسجل",
+        'values-de': "Steuerung, Größe, Design und Protokolle",
+        'values-es': "Controles, tamaño, tema y registros",
+        'values-fa': "کنترل، اندازه، ظاهر و گزارش‌ها",
+        'values-fr': "Contrôles, taille, thème et journaux",
+        'values-ko': "조작, 크기, 테마 및 로그",
+        'values-pl': "Sterowanie, rozmiar, motyw i dzienniki",
+        'values-pt-rBR': "Controles, tamanho, tema e registros",
+        'values-ru': "Управление, размер, тема и журналы",
+        'values-uk': "Керування, розмір, тема і журнали",
+        'values-zh': "控制、大小、主题和日志",
+        'values-b+isv': "Upravljenje, razmer, tema i žurnaly",
+    },
+}
+for _sx in sorted(glob.glob(os.path.join(RES, 'values*', 'strings.xml'))):
+    _s = _c48b_read(_sx)
+    _s = _s.replace('    <!-- SetupActivity: Language card -->\n', '')
+    for _key in _C48B_DEAD_STRINGS:
+        _s = re.sub(r'[ \t]*<string name="' + _key + r'"[^>]*>.*?</string>\n',
+                    '', _s, flags=re.S)
+    _locname = os.path.basename(os.path.dirname(_sx))
+    for _key, _by_locale in _C48B_TEXTS.items():
+        _text = _by_locale.get(_locname, _by_locale['values'])
+        _text = _text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace("'", "\\'")
+        _s, _n = re.subn(r'(<string name="' + _key + r'"[^>]*>).*?(</string>)',
+                         lambda m: m.group(1) + _text + m.group(2), _s, flags=re.S)
+        if _n != 1:
+            sys.exit('phase3 c48b: %s not found once in %s' % (_key, _sx))
+    _c48b_write(_sx, _s)
+
+# Fail loud: no removed control may survive anywhere in the Java, and
+# no removed string key may still be referenced.
+_all_java = ''
+for _jf in sorted(glob.glob(os.path.join(JAVA_DIR, '*.java'))):
+    _all_java += _c48b_read(_jf)
+for _dead in ('buildLanguageSection', 'buildGfxPresetSection',
+              'applyGameLanguageOverride', 'onChangeLanguage',
+              'onChangeGameTextLanguage', 'onDownloadLanguagePack',
+              'getGameTextToken', 'writeSubtitlesMarker',
+              'buildMouseModeRows', 'writeRenderScale',
+              'syncTextLanguage', 'syncRegistryLanguage',
+              'engineLanguageToken', 'applyV130ClassicMigration'):
+    if _dead in _all_java:
+        sys.exit('phase3 c48b: dead symbol survived: ' + _dead)
+for _key in _C48B_DEAD_STRINGS:
+    if 'R.string.' + _key in _all_java:
+        sys.exit('phase3 c48b: removed string still referenced: ' + _key)
+for _kept in ('buildControlSchemeSection', 'buildThemeSection',
+              'buildUiScaleSection', 'buildInterfaceScaleSection',
+              'buildHdTexturesSection', 'buildLogSettingsSection',
+              'setup_switch_army_buttons', 'seedLanguageOnce',
+              'isSkipIntroEnabled'):
+    if _kept not in _all_java:
+        sys.exit('phase3 c48b: kept symbol missing: ' + _kept)
+_rfx_c48b = _c48b_read(os.path.join(JAVA_DIR, 'RfxGameActivity.java'))
+if '"-language"' in _rfx_c48b or 'GX_RENDER_SCALE' in _rfx_c48b:
+    sys.exit('phase3 c48b: RfxGameActivity still forces language or render scale')
+if 'seedLanguageOnce(userDir)' not in _rfx_c48b:
+    sys.exit('phase3 c48b: first-run language seed missing')
+

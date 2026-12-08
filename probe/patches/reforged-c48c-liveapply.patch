@@ -1,0 +1,828 @@
+diff --git a/GeneralsMD/Code/Data/French/Generals.str b/GeneralsMD/Code/Data/French/Generals.str
+index 3128a67..3efb56d 100644
+--- a/GeneralsMD/Code/Data/French/Generals.str
++++ b/GeneralsMD/Code/Data/French/Generals.str
+@@ -15962,7 +15962,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"La façon dont les textures sont échantillonnées à mesure qu'elles s'éloignent de la caméra. Bilinéaire est le réglage d'origine et fait scintiller le sol au loin ; anisotrope le garde net. S'applique au prochain lancement du jeu."
++"La façon dont les textures sont échantillonnées à mesure qu'elles s'éloignent de la caméra. Bilinéaire est le réglage d'origine et fait scintiller le sol au loin ; anisotrope le garde net. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ GUI:Anisotropy
+@@ -15970,7 +15970,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"Le nombre d'échantillons que le filtrage anisotrope peut prendre. Auto laisse la carte graphique décider, jusqu'à 16. Utilisé seulement quand le filtrage des textures est anisotrope. S'applique au prochain lancement du jeu."
++"Le nombre d'échantillons que le filtrage anisotrope peut prendre. Auto laisse la carte graphique décider, jusqu'à 16. Utilisé seulement quand le filtrage des textures est anisotrope. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ GUI:AnisotropyCardMaximum
+@@ -16210,7 +16210,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Les soldats et les autres modèles animés projettent eux aussi de vraies ombres. Nécessite Ombres portées. S'applique à partir de la carte suivante."
++"Les soldats et les autres modèles animés projettent eux aussi de vraies ombres. Nécessite Ombres portées. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -16218,7 +16218,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Les missiles et les bombes auxquels les graphistes n'ont pas donné d'ombre en reçoivent une au sol. S'applique à partir de la carte suivante."
++"Les missiles et les bombes auxquels les graphistes n'ont pas donné d'ombre en reçoivent une au sol. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ GUI:PropShadows
+@@ -16226,7 +16226,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Les clôtures, les détritus et les arbustes, que le jeu d'origine dessinait sans aucune ombre, en reçoivent une. S'applique à partir de la carte suivante."
++"Les clôtures, les détritus et les arbustes, que le jeu d'origine dessinait sans aucune ombre, en reçoivent une. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ GUI:ParticleShadows
+@@ -16554,7 +16554,7 @@ GUI:Language5
+ END
+ 
+ TOOLTIP:Language
+-"La langue des menus, des ordres, des briefings et des sous-titres. Les voix et les vidéos restent celles de l'installation. Prend effet au prochain lancement du jeu."
++"La langue des menus, des ordres, des briefings et des sous-titres. Les voix et les vidéos restent celles de l'installation. S'applique quand vous cliquez sur Accepter."
+ END
+ 
+ TOOLTIP:SupplyPileFull
+diff --git a/GeneralsMD/Code/Data/German/Generals.str b/GeneralsMD/Code/Data/German/Generals.str
+index 5be2512..3e5ec4f 100644
+--- a/GeneralsMD/Code/Data/German/Generals.str
++++ b/GeneralsMD/Code/Data/German/Generals.str
+@@ -14314,7 +14314,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"Wie Texturen abgetastet werden, wenn sie sich von der Kamera entfernen. Bilinear war im Original, lässt fernen Boden flimmern; anisotrop hält ihn scharf. Gilt ab dem nächsten Spielstart."
++"Wie Texturen abgetastet werden, wenn sie sich von der Kamera entfernen. Bilinear war im Original, lässt fernen Boden flimmern; anisotrop hält ihn scharf. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ GUI:Anisotropy
+@@ -14322,7 +14322,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"Wie viele Samples die anisotrope Filterung nehmen darf. Auto überlässt es der Grafikkarte, bis zu 16. Nur bei anisotroper Texturfilterung genutzt. Gilt ab dem nächsten Spielstart."
++"Wie viele Samples die anisotrope Filterung nehmen darf. Auto überlässt es der Grafikkarte, bis zu 16. Nur bei anisotroper Texturfilterung genutzt. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ GUI:TextureResolution
+@@ -14506,7 +14506,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Soldaten und andere animierte Modelle werfen ebenfalls echte Schatten. Benötigt Schattenwurf. Gilt ab der nächsten Karte."
++"Soldaten und andere animierte Modelle werfen ebenfalls echte Schatten. Benötigt Schattenwurf. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -14514,7 +14514,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Raketen und Bomben, denen die Künstler keinen Schatten gaben, bekommen einen auf dem Boden. Gilt ab der nächsten Karte."
++"Raketen und Bomben, denen die Künstler keinen Schatten gaben, bekommen einen auf dem Boden. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ GUI:PropShadows
+@@ -14522,7 +14522,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Zäune, Müll und Büsche, die das Original ganz ohne Schatten zeichnete, bekommen einen. Gilt ab der nächsten Karte."
++"Zäune, Müll und Büsche, die das Original ganz ohne Schatten zeichnete, bekommen einen. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ GUI:ParticleShadows
+@@ -14778,7 +14778,7 @@ GUI:Language
+ END
+ 
+ TOOLTIP:Language
+-"Die Sprache von Menüs, Befehlen, Einsatzbesprechungen und Untertiteln. Sprachausgabe und Videos bleiben wie installiert. Gilt ab dem nächsten Spielstart."
++"Die Sprache von Menüs, Befehlen, Einsatzbesprechungen und Untertiteln. Sprachausgabe und Videos bleiben wie installiert. Gilt, wenn du Annehmen drückst."
+ END
+ 
+ TOOLTIP:SupplyPileFull
+diff --git a/GeneralsMD/Code/Data/Patch.str b/GeneralsMD/Code/Data/Patch.str
+index 55cce33..ee931d2 100644
+--- a/GeneralsMD/Code/Data/Patch.str
++++ b/GeneralsMD/Code/Data/Patch.str
+@@ -326,7 +326,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"How textures are sampled as they recede from the camera. Bilinear is what the game shipped with and makes distant ground shimmer; anisotropic keeps it sharp. Applies the next time the game starts."
++"How textures are sampled as they recede from the camera. Bilinear is what the game shipped with and makes distant ground shimmer; anisotropic keeps it sharp. Applies when you press Accept."
+ END
+ 
+ GUI:Anisotropy
+@@ -334,7 +334,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"How many samples anisotropic filtering may take. Auto lets the graphics card decide, up to 16. Only used when texture filtering is anisotropic. Applies the next time the game starts."
++"How many samples anisotropic filtering may take. Auto lets the graphics card decide, up to 16. Only used when texture filtering is anisotropic. Applies when you press Accept."
+ END
+ 
+ GUI:AnisotropyCardMaximum
+@@ -608,7 +608,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Soldiers and the other animated models cast real shadows too. Needs Cast Shadows. Applies from the next map."
++"Soldiers and the other animated models cast real shadows too. Needs Cast Shadows. Applies when you press Accept."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -616,7 +616,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Missiles and bombs the artists gave no shadow get one on the ground. Applies from the next map."
++"Missiles and bombs the artists gave no shadow get one on the ground. Applies when you press Accept."
+ END
+ 
+ GUI:PropShadows
+@@ -624,7 +624,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Fences, rubbish and shrubs, which the original drew with no shadow at all, get one. Applies from the next map."
++"Fences, rubbish and shrubs, which the original drew with no shadow at all, get one. Applies when you press Accept."
+ END
+ 
+ GUI:ParticleShadows
+@@ -1051,7 +1051,7 @@ GUI:Language5
+ END
+ 
+ TOOLTIP:Language
+-"The language of menus, orders, briefings and subtitles. Voices and videos stay as installed. Takes effect the next time the game starts."
++"The language of menus, orders, briefings and subtitles. Voices and videos stay as installed. Applies when you press Accept."
+ END
+ 
+ // The line under it when the lobby's Pile Limit has the pile closed to the player looking at it.
+diff --git a/GeneralsMD/Code/Data/Russian/Generals.str b/GeneralsMD/Code/Data/Russian/Generals.str
+index d8f79f0..ed7acb2 100644
+--- a/GeneralsMD/Code/Data/Russian/Generals.str
++++ b/GeneralsMD/Code/Data/Russian/Generals.str
+@@ -16022,7 +16022,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"Как выбираются текстуры по мере удаления от камеры. Билинейная шла с игрой и даёт мерцание далёкой земли; анизотропная сохраняет чёткость. Применяется при следующем запуске игры."
++"Как выбираются текстуры по мере удаления от камеры. Билинейная шла с игрой и даёт мерцание далёкой земли; анизотропная сохраняет чёткость. Применяется при нажатии «Принять»."
+ END
+ 
+ GUI:Anisotropy
+@@ -16030,7 +16030,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"Сколько выборок может брать анизотропная фильтрация. «Авто» оставляет выбор видеокарте, до 16. Используется только при анизотропной фильтрации текстур. Применяется при следующем запуске игры."
++"Сколько выборок может брать анизотропная фильтрация. «Авто» оставляет выбор видеокарте, до 16. Используется только при анизотропной фильтрации текстур. Применяется при нажатии «Принять»."
+ END
+ 
+ GUI:AnisotropyCardMaximum
+@@ -16270,7 +16270,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Солдаты и другие анимированные модели тоже отбрасывают настоящие тени. Нужны отбрасываемые тени. Применяется со следующей карты."
++"Солдаты и другие анимированные модели тоже отбрасывают настоящие тени. Нужны отбрасываемые тени. Применяется при нажатии «Принять»."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -16278,7 +16278,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Ракеты и бомбы, которым художники не дали тени, получают её на земле. Применяется со следующей карты."
++"Ракеты и бомбы, которым художники не дали тени, получают её на земле. Применяется при нажатии «Принять»."
+ END
+ 
+ GUI:PropShadows
+@@ -16286,7 +16286,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Заборы, мусор и кусты, которые в оригинале рисовались вообще без тени, получают её. Применяется со следующей карты."
++"Заборы, мусор и кусты, которые в оригинале рисовались вообще без тени, получают её. Применяется при нажатии «Принять»."
+ END
+ 
+ GUI:ParticleShadows
+@@ -16582,7 +16582,7 @@ GUI:Language2
+ END
+ 
+ TOOLTIP:Language
+-"Язык меню, приказов, брифингов и субтитров. Озвучка и видео остаются установленными. Вступает в силу при следующем запуске игры."
++"Язык меню, приказов, брифингов и субтитров. Озвучка и видео остаются установленными. Применяется при нажатии «Принять»."
+ END
+ 
+ TOOLTIP:SupplyPileFull
+diff --git a/GeneralsMD/Code/Data/Turkish/Generals.str b/GeneralsMD/Code/Data/Turkish/Generals.str
+index 8e5ed4e..e2bcc9f 100644
+--- a/GeneralsMD/Code/Data/Turkish/Generals.str
++++ b/GeneralsMD/Code/Data/Turkish/Generals.str
+@@ -15119,7 +15119,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"Kameradan uzaklaşan kaplamaların nasıl örneklendiği. Bilineer, oyunun çıkış ayarıdır ve uzaktaki zemini titretir; anizotropik onu keskin tutar. Oyun bir sonraki açılışında uygulanır."
++"Kameradan uzaklaşan kaplamaların nasıl örneklendiği. Bilineer, oyunun çıkış ayarıdır ve uzaktaki zemini titretir; anizotropik onu keskin tutar. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:Anisotropy
+@@ -15127,7 +15127,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"Anizotropik filtrelemenin alabileceği örnek sayısı. Otomatik, en çok 16 olmak üzere kararı ekran kartına bırakır. Yalnızca kaplama filtreleme anizotropik olduğunda kullanılır. Oyun bir sonraki açılışında uygulanır."
++"Anizotropik filtrelemenin alabileceği örnek sayısı. Otomatik, en çok 16 olmak üzere kararı ekran kartına bırakır. Yalnızca kaplama filtreleme anizotropik olduğunda kullanılır. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:AnisotropyCardMaximum
+@@ -15379,7 +15379,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Askerler ve öteki hareketli modeller de gerçek gölge düşürür. Düşen Gölgelerin açık olması gerekir. Bir sonraki haritada uygulanır."
++"Askerler ve öteki hareketli modeller de gerçek gölge düşürür. Düşen Gölgelerin açık olması gerekir. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -15387,7 +15387,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Çizerlerin gölge vermediği füzeler ve bombalar yere bir gölge düşürür. Bir sonraki haritada uygulanır."
++"Çizerlerin gölge vermediği füzeler ve bombalar yere bir gölge düşürür. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:PropShadows
+@@ -15395,7 +15395,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Orijinal oyunun hiç gölgesiz çizdiği çitler, çöpler ve çalılar da gölge düşürür. Bir sonraki haritada uygulanır."
++"Orijinal oyunun hiç gölgesiz çizdiği çitler, çöpler ve çalılar da gölge düşürür. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:ParticleShadows
+@@ -15787,7 +15787,7 @@ GUI:Language
+ END
+ 
+ TOOLTIP:Language
+-"Menülerin, emirlerin, brifinglerin ve altyazıların dili. Sesler ve videolar kurulduğu gibi kalır. Oyun bir sonraki açılışında etkinleşir."
++"Menülerin, emirlerin, brifinglerin ve altyazıların dili. Sesler ve videolar kurulduğu gibi kalır. Kabul Et'e basınca uygulanır."
+ END
+ 
+ GUI:PeaceTimeOff
+diff --git a/GeneralsMD/Code/Data/Ukrainian/Generals.str b/GeneralsMD/Code/Data/Ukrainian/Generals.str
+index 4e26194..cdcbc85 100644
+--- a/GeneralsMD/Code/Data/Ukrainian/Generals.str
++++ b/GeneralsMD/Code/Data/Ukrainian/Generals.str
+@@ -15958,7 +15958,7 @@ GUI:TextureFilter2
+ END
+ 
+ TOOLTIP:TextureFilter
+-"Як вибираються текстури, що віддаляються від камери. Білінійна була в оригіналі й змушує далеку землю мерехтіти; анізотропна зберігає різкість. Діє після наступного запуску гри."
++"Як вибираються текстури, що віддаляються від камери. Білінійна була в оригіналі й змушує далеку землю мерехтіти; анізотропна зберігає різкість. Діє після натискання Прийняти."
+ END
+ 
+ GUI:Anisotropy
+@@ -15966,7 +15966,7 @@ GUI:Anisotropy
+ END
+ 
+ TOOLTIP:Anisotropy
+-"Скільки вибірок може брати анізотропна фільтрація. Авто віддає рішення відеокарті, до 16. Діє лише за анізотропної фільтрації текстур. Діє після наступного запуску гри."
++"Скільки вибірок може брати анізотропна фільтрація. Авто віддає рішення відеокарті, до 16. Діє лише за анізотропної фільтрації текстур. Діє після натискання Прийняти."
+ END
+ 
+ GUI:AnisotropyCardMaximum
+@@ -16206,7 +16206,7 @@ GUI:InfantryShadows
+ END
+ 
+ TOOLTIP:InfantryShadows
+-"Солдати та інші анімовані моделі теж відкидають справжні тіні. Потрібні Відкинуті тіні. Діє з наступної мапи."
++"Солдати та інші анімовані моделі теж відкидають справжні тіні. Потрібні Відкинуті тіні. Діє після натискання Прийняти."
+ END
+ 
+ GUI:ProjectileShadows
+@@ -16214,7 +16214,7 @@ GUI:ProjectileShadows
+ END
+ 
+ TOOLTIP:ProjectileShadows
+-"Ракети й бомби, яким художники не дали тіні, отримують її на землі. Діє з наступної мапи."
++"Ракети й бомби, яким художники не дали тіні, отримують її на землі. Діє після натискання Прийняти."
+ END
+ 
+ GUI:PropShadows
+@@ -16222,7 +16222,7 @@ GUI:PropShadows
+ END
+ 
+ TOOLTIP:PropShadows
+-"Паркани, сміття й кущі, які оригінал малював зовсім без тіні, отримують її. Діє з наступної мапи."
++"Паркани, сміття й кущі, які оригінал малював зовсім без тіні, отримують її. Діє після натискання Прийняти."
+ END
+ 
+ GUI:ParticleShadows
+@@ -16518,7 +16518,7 @@ GUI:Language2
+ END
+ 
+ TOOLTIP:Language
+-"Мова меню, наказів, брифінгів і субтитрів. Голоси й відео лишаються як встановлено. Діє після наступного запуску гри."
++"Мова меню, наказів, брифінгів і субтитрів. Голоси й відео лишаються як встановлено. Діє після натискання Прийняти."
+ END
+ 
+ TOOLTIP:SupplyPileFull
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+index 022e815..4245b83 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/Display.h
+@@ -102,6 +102,9 @@ public:
+ 	virtual Bool getWindowed( void ) { return m_windowed; }				///< return widowed/fullscreen flag
+ 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );	///<sets screen resolution/mode
+  	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate) {};
++	/// (c48c) Hand the player's texture filter mode and anisotropy level to the renderer again, so an
++	/// options change shows without a restart.  A display with no texture filtering does nothing.
++	virtual void applyTextureFilterSettings( void ) {}
+ 	virtual Bool testMinSpecRequirements(Bool *videoPassed, Bool *cpuPassed, Bool *memPassed,StaticGameLODLevel *idealVideoLevel=NULL, Real *cpuTime=NULL) {*videoPassed=*cpuPassed=*memPassed=true; return true;}
+ 	virtual void doSmartAssetPurgeAndPreload(const char* usageFileName) = 0;
+ #if defined(_DEBUG) || defined(_INTERNAL)
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h b/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
+index 7ea7478..f1e99b2 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/GameFont.h
+@@ -73,6 +73,12 @@ public:
+ 
+ 	GameFont *getFont( AsciiString name, Int pointSize, Bool bold );  ///< get a font pointer
+ 
++	/// (c48c) Point every loaded font's alternate unicode face at the current language's unicode
++	/// font again.  A font binds that face when it loads, so after a live language switch the
++	/// cached fonts would keep answering non-Latin glyphs from the previous language's face.
++	/// A library with no alternate-face mechanism does nothing.
++	virtual void refreshUnicodeFonts( void ) {}
++
+ 	/// The owner's text size is applied inside getFont (see GameFont.cpp), except
+ 	/// while suppressed: WND parseFont sizes a ruled layout's fonts itself, through
+ 	/// GXUiScale::scaleFontSize, and must not be scaled twice (committee 2026-11-22).
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameClient/GameText.h b/GeneralsMD/Code/GameEngine/Include/GameClient/GameText.h
+index ff17f28..6288f1e 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameClient/GameText.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameClient/GameText.h
+@@ -85,6 +85,11 @@ class GameTextInterface : public SubsystemInterface
+ 
+ 		virtual void					initMapStringFile( const AsciiString& filename ) = 0;
+ 
++		/// (c48c) Free the string table so init() builds it again - the live language switch's
++		/// teardown.  GameTextManager has always had the function; the interface never named it,
++		/// so nothing outside its own file could ask for a reload.
++		virtual void					deinit( void ) {}
++
+ 		/// the letter after '&' in the English text of this label (the game's own table and Patch.str,
+ 		/// before any translation), or 0: Classic's command keys are the English ones in every language
+ 		virtual WideChar			fetchEnglishHotKey( const AsciiString& label ) { return 0; }
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp b/GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp
+index f100e3d..f736369 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/OptionsCatalog.cpp
+@@ -462,19 +462,19 @@ const OptionDef TheOptionCatalog[] =
+ 
+ 	// 0 bilinear, 1 trilinear, 2 anisotropic. Retail shipped bilinear with point mip selection,
+ 	// which is a 2003 fill-rate budget and is why distant ground shimmers; 0 is the default, and 2 is
+-	// what the presets from Medium up fill in. The filter table is built when the device is made, and W3DDisplay::init is the only place
+-	// that hands this value to WW3D2 - a reset from the display page does not push it again - so it
+-	// waits for the next launch.  A combo box on the Graphics page; stored as the same decimal the
+-	// hand-edited key always was.
++	// what the presets from Medium up fill in. The filter table is built when the device is made and
++	// W3DDisplay::init hands this value to WW3D2 then; (c48c) Accept hands it again through
++	// Display::applyTextureFilterSettings, which re-runs the table build, so a change shows at once.
++	// A combo box on the Graphics page; stored as the same decimal the hand-edited key always was.
+ 	{ "TextureFilter",						OPT_WND( "ComboBoxTextureFilter" ), "GUI:TextureFilter",
+-		OPTION_ENUM, APPLY_RESTART, 0, TEXTURE_FILTER_MODE_COUNT - 1,
++		OPTION_ENUM, APPLY_LIVE, 0, TEXTURE_FILTER_MODE_COUNT - 1,
+ 		get_m_textureFilterMode, set_m_textureFilterMode },
+ 
+ 	// Samples anisotropic filtering may take. 0 means whatever the card offers, capped at 16, and
+ 	// asking for more than the card has still gets you the card's answer. Only read when the filter
+-	// above is anisotropic.  The slider beside the filter box; pushed in by W3DDisplay::init with it.
++	// above is anisotropic. The slider beside the filter box; (c48c) pushed in on Accept with it.
+ 	{ "Anisotropy",								OPT_WND( "SliderAnisotropy" ), "GUI:Anisotropy",
+-		OPTION_INT, APPLY_RESTART, 0, 16,
++		OPTION_INT, APPLY_LIVE, 0, 16,
+ 		get_m_anisotropyLevel, set_m_anisotropyLevel },
+ 
+ 	// Five rows used to sit here: the placement range ring, workers returning to supply, detailed
+@@ -702,26 +702,29 @@ const OptionDef TheOptionCatalog[] =
+ 
+ 	// Which language the words are in.  English is the string table the game shipped with, and every
+ 	// other entry is a translation laid over it, so a line the translation lacks stays English.  The
+-	// table is built once while the game starts: a new language is on screen from the next launch.
+-	// Purely local, like the colours above - two players in one match can read it in two languages.
++	// table is built while the game starts, and (c48c) Accept rebuilds it in place - registry
++	// language, string table, fonts and header templates reloaded, then the shell rebuilt over
++	// them - so a new language is on screen at once; a running map's own strings follow at the
++	// next map.  Purely local, like the colours above - two players in one match can read it in
++	// two languages.
+ 	{ "TextLanguage",							OPT_WND( "ComboBoxLanguage" ), "GUI:Language",
+-		OPTION_ENUM, APPLY_RESTART, 0, TEXT_LANGUAGE_COUNT - 1,
++		OPTION_ENUM, APPLY_SHELL_REBUILD, 0, TEXT_LANGUAGE_COUNT - 1,
+ 		get_m_textLanguage, set_m_textLanguage },
+ 
+ 	// The Effects page.  These four sat in GameData.ini with no control, all off.  Each is read when the
+-	// thing that casts the shadow is made (fillShadowInfoFromTemplate, promoteSkinShadowToVolume), so a
+-	// change shows on the next map rather than on the units already standing there - except smoke
+-	// clouds, which ask every frame.
++	// thing that casts the shadow is made (fillShadowInfoFromTemplate, promoteSkinShadowToVolume);
++	// (c48c) Accept releases and reallocates every shadow - the mechanism the detail preset already
++	// uses - so the units already standing there follow at once.  Smoke clouds ask every frame.
+ 	{ "UseShadowVolumesForSkins",	OPT_WND( "CheckInfantryShadows" ), "GUI:InfantryShadows",
+-		OPTION_BOOL, APPLY_NEXT_MAP, 0, 1,
++		OPTION_BOOL, APPLY_LIVE, 0, 1,
+ 		get_m_useShadowVolumesForSkins, set_m_useShadowVolumesForSkins },
+ 
+ 	{ "ShadowsForProjectiles",		OPT_WND( "CheckProjectileShadows" ), "GUI:ProjectileShadows",
+-		OPTION_BOOL, APPLY_NEXT_MAP, 0, 1,
++		OPTION_BOOL, APPLY_LIVE, 0, 1,
+ 		get_m_shadowsForProjectiles, set_m_shadowsForProjectiles },
+ 
+ 	{ "ShadowsForProps",					OPT_WND( "CheckPropShadows" ), "GUI:PropShadows",
+-		OPTION_BOOL, APPLY_NEXT_MAP, 0, 1,
++		OPTION_BOOL, APPLY_LIVE, 0, 1,
+ 		get_m_shadowsForProps, set_m_shadowsForProps },
+ 
+ 	{ "ShadowsForParticles",			OPT_WND( "CheckParticleShadows" ), "GUI:ParticleShadows",
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
+index baaab6f..ed7f6e7 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
+@@ -49,6 +49,8 @@
+ #include "Platform/RenderWaterFoam.h"
+ #include "Common/Registry.h"
+ #include "Common/RegistryFile.h"
++#include "Common/FileSystem.h"
++#include "GameClient/GlobalLanguage.h"
+ #include "Common/version.h"
+ 
+ #include "GameClient/ControlBar.h"
+@@ -242,6 +244,17 @@ extern void MainMenuKeepOnlineThroughRebuild();
+ // the options layout has been taken down and nothing is reading a window out of it any more.
+ //
+ static Bool pendingShellRebuild = FALSE;
++//
++// (c48c) Set by readCatalogWidgets for the rows whose consumer cached the startup value, acted
++// on at the end of saveOptions once every control has been read: the texture filter table is
++// re-pushed, standing shadows are rebuilt, and a language change reloads the string table,
++// fonts and header templates before the shell rebuild above re-creates the menus over them.
++//
++static Bool pendingTextureFilterApply = FALSE;
++static Bool pendingShadowRebuild = FALSE;
++static Bool pendingLanguageReload = FALSE;
++static Int languageReloadOldValue = 0;
++static Int languageReloadNewValue = 0;
+ static Bool defaultsPressed = FALSE;
+ //
+ 
+@@ -1325,6 +1338,85 @@ static void writeRegistryLanguageForTextLanguage( Int textLanguage )
+ #endif
+ }
+ 
++//-------------------------------------------------------------------------------------------------
++/** (c48c) A language pick, applied while the game runs instead of at the next launch.
++
++	* The registry half is already written (writeRegistryLanguageForTextLanguage above); this
++	* makes the running game follow it: the cached registry language is replaced, the string
++	* table is rebuilt (GameText deinit + init - fetch answers with refcounted UnicodeString
++	* values, so no gadget or caption can be left holding a pointer into the old table), the
++	* language's fonts and header templates are reloaded, every loaded font's alternate unicode
++	* face is rebound to the new language's, and the shell rebuild Accept already performs
++	* re-creates the menus and the command bar over the new strings.  A running map's own
++	* strings stay in the old language until the next map (GameText::reset owns those), and the
++	* command map follows at the next launch - hotkeys derive from English labels either way.
++	* Nothing here touches simulation state: text, fonts and menus are client presentation.
++	*
++	* Two guards keep a switch from ever leaving the game wordless: the new language's CSF must
++	* exist before anything is torn down, and the rebuilt table must answer a probe fetch -
++	* if it does not, the previous language is restored whole (registry cache and file,
++	* GlobalData and the Options.ini value Accept is about to write) and the pick waits for
++	* the next launch, which is where it applied before this change. */
++//-------------------------------------------------------------------------------------------------
++static void applyLanguageReload( Int oldValue, Int newValue )
++{
++#if !defined(_WIN32)
++	static const char *const tokens[ TEXT_LANGUAGE_COUNT ] =
++	{
++		"english", "turkish", "german", "ukrainian", "russian", "french", "arabic"
++	};
++	if( newValue < 0 || newValue >= TEXT_LANGUAGE_COUNT || oldValue < 0 || oldValue >= TEXT_LANGUAGE_COUNT )
++		return;
++	const char *newToken = tokens[ newValue ];
++	const AsciiString oldToken = GetRegistryLanguage();
++
++	AsciiString csfPath;
++	csfPath.format( "data\\%s\\Generals.csf", newToken );
++	if( TheFileSystem == NULL || !TheFileSystem->doesFileExist( csfPath.str() ) )
++	{
++		fprintf( stderr, "[language] live reload skipped: no string source '%s' (c48c)\n", csfPath.str() );
++		fflush( stderr );
++		return;
++	}
++
++	SetRegistryLanguage( AsciiString( newToken ) );
++	TheGameText->deinit();
++	TheGameText->init();
++
++	Bool exists = FALSE;
++	TheGameText->fetch( "GUI:Command&ConquerGenerals", &exists );
++	if( !exists )
++	{
++		SetRegistryLanguage( oldToken );
++		writeRegistryFile( AsciiString( "Language" ), oldToken );
++		TheWritableGlobalData->m_textLanguage = oldValue;
++		const OptionDef *def = findOptionDef( "TextLanguage" );
++		if( pref && def )
++			(*pref)[ AsciiString( "TextLanguage" ) ] = formatOptionValue( *def, oldValue );
++		TheGameText->deinit();
++		TheGameText->init();
++		fprintf( stderr, "[language] live reload to '%s' produced no table; '%s' restored (c48c)\n",
++			newToken, oldToken.str() );
++		fflush( stderr );
++		return;
++	}
++
++	if( TheGlobalLanguageData )
++		TheGlobalLanguageData->init();
++	if( TheHeaderTemplateManager )
++		TheHeaderTemplateManager->init();
++	if( TheFontLibrary )
++		TheFontLibrary->refreshUnicodeFonts();
++
++	pendingShellRebuild = TRUE;
++	fprintf( stderr, "[language] live reload %s -> %s (c48c)\n", oldToken.str(), newToken );
++	fflush( stderr );
++#else
++	(void)oldValue;
++	(void)newValue;
++#endif
++}
++
+ //-------------------------------------------------------------------------------------------------
+ /** The controls -> GlobalData and Options.ini, for every catalog row whose control the player moved.
+ 	*
+@@ -1344,10 +1436,16 @@ static void readCatalogWidgets( OptionPreferences &out )
+ 			// no control for Defaults to have moved, and the file is all that remembers the row
+ 			if( defaultsPressed && def.get() != optionDefaultValue( def ) )
+ 			{
++				const Int oldDefaultValue = def.get();
+ 				def.set( optionDefaultValue( def ) );
+ 				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, optionDefaultValue( def ) );
+ 				if( strcmp( def.iniKey, "TextLanguage" ) == 0 )
++				{
+ 					writeRegistryLanguageForTextLanguage( optionDefaultValue( def ) );
++					pendingLanguageReload = TRUE;
++					languageReloadOldValue = oldDefaultValue;
++					languageReloadNewValue = optionDefaultValue( def );
++				}
+ 			}
+ 			continue;
+ 		}
+@@ -1399,10 +1497,24 @@ static void readCatalogWidgets( OptionPreferences &out )
+ 		// a layout read as the menus were built shows only once they are built again
+ 		if( def.apply == APPLY_SHELL_REBUILD )
+ 			pendingShellRebuild = TRUE;
++		// (c48c) rows whose consumer cached the startup value: saveOptions re-runs the consumer
++		// once every control has been read, so the change shows on Accept instead of next launch
++		const Int oldValue = def.get();
++		if( strcmp( def.iniKey, "TextureFilter" ) == 0 || strcmp( def.iniKey, "Anisotropy" ) == 0 )
++			pendingTextureFilterApply = TRUE;
++		if( strcmp( def.iniKey, "UseShadowVolumesForSkins" ) == 0
++			|| strcmp( def.iniKey, "ShadowsForProjectiles" ) == 0
++			|| strcmp( def.iniKey, "ShadowsForProps" ) == 0 )
++			pendingShadowRebuild = TRUE;
+ 		def.set( value );
+ 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
+ 		if( strcmp( def.iniKey, "TextLanguage" ) == 0 )
++		{
+ 			writeRegistryLanguageForTextLanguage( value );
++			pendingLanguageReload = TRUE;
++			languageReloadOldValue = oldValue;
++			languageReloadNewValue = value;
++		}
+ 	}
+ 
+ 	// saved for the next start, and still forced in this Classic run (GlobalData::parseGameDataDefinition)
+@@ -1707,6 +1819,11 @@ static void saveOptions( void )
+ 	const Int oldScaling = TheGlobalData->m_fullscreenScaling;
+ 	const MonitorEntry oldMonitor = findMonitor( TheGlobalData->m_monitor.str() );
+ 
++	// (c48c) this Accept's live-apply work, collected by readCatalogWidgets below
++	pendingTextureFilterApply = FALSE;
++	pendingShadowRebuild = FALSE;
++	pendingLanguageReload = FALSE;
++
+ 	//-------------------------------------------------------------------------------------------------
+ 	// The catalog's controls, read back into GlobalData and onto Options.ini where the player changed
+ 	// them.  The monitor goes in with them, because a borderless window takes its size from it.
+@@ -2061,6 +2178,33 @@ static void saveOptions( void )
+ 		}
+  	}
+ 
++	//-------------------------------------------------------------------------------------------------
++	// (c48c) The rows whose consumer cached the startup value, re-run now that every control has
++	// been read - after the detail preset above, so a shadow rebuild here is the last word on
++	// shadows this Accept, and before the caller writes Options.ini and takes the layout down.
++	if( pendingTextureFilterApply )
++	{
++		pendingTextureFilterApply = FALSE;
++		if( TheDisplay )
++			TheDisplay->applyTextureFilterSettings();
++	}
++	if( pendingShadowRebuild )
++	{
++		pendingShadowRebuild = FALSE;
++		if( TheGameClient )
++		{
++			TheGameClient->releaseShadows();
++			TheGameClient->allocateShadows();
++		}
++		fprintf( stderr, "[options] shadows rebuilt on standing units (c48c)\n" );
++		fflush( stderr );
++	}
++	if( pendingLanguageReload )
++	{
++		pendingLanguageReload = FALSE;
++		applyLanguageReload( languageReloadOldValue, languageReloadNewValue );
++	}
++
+ }
+ 
+ static void DestroyOptionsLayout() {
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/HeaderTemplate.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/HeaderTemplate.cpp
+index 423fe4c..a70cffe 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/HeaderTemplate.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/HeaderTemplate.cpp
+@@ -154,6 +154,25 @@ void HeaderTemplateManager::init( void )
+ 		if (TheFileSystem->doesFileExist(tempName.str()))
+ 			fname = tempName;
+ 	}
++	// (c48c) init runs again on a live language switch.  Re-parsing over the standing list hits
++	// the duplicate-template path for every name both languages carry and leaves names only the
++	// old language carried bound to its fonts, so the list starts over: gadgets hold GameFont
++	// pointers from the font library, never HeaderTemplate pointers, and the shell rebuild that
++	// follows a language switch re-fetches every template font anyway.
++	{
++		HeaderTemplateListIt it = m_headerTemplateList.begin();
++		while( it != m_headerTemplateList.end() )
++		{
++			HeaderTemplate *hTemplate = *it;
++			if( hTemplate )
++			{
++				hTemplate->m_font = NULL;
++				delete hTemplate;
++			}
++			it = m_headerTemplateList.erase( it );
++		}
++	}
++
+ 	ini.load( fname, INI_LOAD_OVERWRITE, NULL );
+ 	populateGameFonts();
+ }
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
+index c3ad768..33d079c 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GlobalLanguage.cpp
+@@ -185,6 +185,13 @@ void GlobalLanguage::init( void )
+ 	}
+ 
+ 
++	// (c48c) init runs again on a live language switch, and parseFontFileName pushes onto
++	// m_localFonts without clearing it: start the list over so a second run installs the new
++	// language's font files once, not every language's files once more.  Font files the previous
++	// language registered stay registered with the rasteriser - harmless, and the glyphs already
++	// rasterised from them stay valid.
++	m_localFonts.clear();
++
+ 	ini.load( fname, INI_LOAD_OVERWRITE, NULL );
+ 
+ 	StringListIt it = m_localFonts.begin();
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
+index 5a5b666..abcb2e3 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DDisplay.h
+@@ -69,6 +69,7 @@ public:
+ 	virtual void setWidth( UnsignedInt width );
+ 	virtual void setHeight( UnsignedInt height );
+ 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );
++	virtual void applyTextureFilterSettings( void );	///< (c48c) re-push the filter mode and anisotropy into WW3D2
+ 	virtual Int getRefreshRateHz( void );
+ 	virtual void getSafeAreaFractions( Real *left, Real *top, Real *right, Real *bottom );
+  	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameFont.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameFont.h
+index 471a923..9a268c1 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameFont.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DGameFont.h
+@@ -70,6 +70,8 @@ public:
+ 
+ protected:
+ 
++	virtual void refreshUnicodeFonts( void );	///< (c48c) rebind every font's alternate unicode face
++
+ 	/// load the font data pointer based on everything else we already have set
+ 	Bool loadFontData( GameFont *font );
+ 	/// release the font data pointer
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
+index b17991b..1cb44a9 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameFont.cpp
+@@ -140,6 +140,47 @@ Bool W3DFontLibrary::loadFontData( GameFont *font )
+ 
+ }  // end loadFont
+ 
++// W3DFontLibrary::refreshUnicodeFonts ===========================================================
++// (c48c) loadFont binds each font's AlternateUnicodeFont once, from the language in force when
++// the font first loads, and getFont caches by name, size and weight - so after a live language
++// switch every cached font still answers characters from 256 up out of the previous language's
++// unicode face, which for Arabic after English means no glyph at all.  Rebind each loaded
++// font's alternate face to the current language's unicode font, with the same point-size cap
++// loadFont applies and the same reference discipline releaseFontData unwinds: Get_FontChars
++// hands out an owned reference, so the face being replaced is released and an unchanged face
++// drops the extra reference instead of leaking one per switch.
++//=================================================================================================
++void W3DFontLibrary::refreshUnicodeFonts( void )
++{
++	const char *unicodeName = TheGlobalLanguageData ? TheGlobalLanguageData->m_unicodeFontName.str()
++		: "Arial Unicode MS";
++	Int rebound = 0;
++	for( GameFont *font = firstFont(); font; font = nextFont( font ) )
++	{
++		if( font->fontData == NULL )
++			continue;
++		const Int pointSize = font->pointSize < FONT_MAX_POINT_SIZE ? font->pointSize : FONT_MAX_POINT_SIZE;
++		if( pointSize < 1 )
++			continue;
++		FontCharsClass *unicodeFontChar = WW3DAssetManager::Get_Instance()->Get_FontChars(
++			unicodeName, pointSize, font->bold ? true : false );
++		if( unicodeFontChar == NULL )
++			continue;
++		FontCharsClass *fontChar = (FontCharsClass *)(font->fontData);
++		if( fontChar->AlternateUnicodeFont == unicodeFontChar )
++		{
++			unicodeFontChar->Release_Ref();
++			continue;
++		}
++		if( fontChar->AlternateUnicodeFont )
++			fontChar->AlternateUnicodeFont->Release_Ref();
++		fontChar->AlternateUnicodeFont = unicodeFontChar;
++		++rebound;
++	}
++	fprintf( stderr, "[language] unicode font faces rebound=%d (c48c)\n", rebound );
++	fflush( stderr );
++}
++
+ // W3DFontLibrary::releaseFontData ============================================
+ /** Release font data */
+ //=============================================================================
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index f5ba4be..8b9ecba 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -708,6 +708,28 @@ Bool IS_FOUR_BY_THREE_ASPECT( Real x, Real y )
+ }
+ 
+ 
++//-------------------------------------------------------------------------------------------------
++/** (c48c) The texture filter half of the options page, applied while the game runs.
++
++	* init hands the mode and the anisotropy level to WW3D2 once, before the device exists, and
++	* nothing ever handed them again - the live entry point (WW3D::Set_Texture_Filter, which
++	* rebuilds the filter table) existed and had no caller.  Accept calls this instead: the
++	* requested anisotropy goes in first, then the mode, whose table rebuild reads it and pushes
++	* the per-stage sampler states.  Every texture bind applies the table values through
++	* TextureFilterClass::Apply, and the SDL sampler cache keys on all fourteen sampler states,
++	* so the next bind after this call creates the sampler the new setting asks for. */
++//-------------------------------------------------------------------------------------------------
++void W3DDisplay::applyTextureFilterSettings( void )
++{
++	if( TheGlobalData == NULL )
++		return;
++	TextureFilterClass::_Set_Requested_Anisotropy( (unsigned int)TheGlobalData->m_anisotropyLevel );
++	WW3D::Set_Texture_Filter( TheGlobalData->m_textureFilterMode );
++	fprintf( stderr, "[options] texture filter mode=%d anisotropy=%d applied live (c48c)\n",
++		TheGlobalData->m_textureFilterMode, TheGlobalData->m_anisotropyLevel );
++	fflush( stderr );
++}
++
+ void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate)
+ {
+ 	if (m_windowed)

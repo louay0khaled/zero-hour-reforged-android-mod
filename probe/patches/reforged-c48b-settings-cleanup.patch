@@ -1,0 +1,71 @@
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
+index 29bed13..baaab6f 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
+@@ -48,6 +48,7 @@
+ #include "Platform/RenderTeamGlow.h"
+ #include "Platform/RenderWaterFoam.h"
+ #include "Common/Registry.h"
++#include "Common/RegistryFile.h"
+ #include "Common/version.h"
+ 
+ #include "GameClient/ControlBar.h"
+@@ -1296,11 +1297,39 @@ static void fillCatalogWidgets( void )
+ 	}
+ }
+ 
++//-------------------------------------------------------------------------------------------------
++/** (c48b) The in-game language pick is the game's own: the launcher no longer syncs language at
++	* boot, so Accept writes BOTH selectors the next start reads -- Options.ini's TextLanguage (the
++	* .str overlay, the catalog row's own write) and Registry.ini's Language (the CSF base table,
++	* fonts, header templates and command map).  Without the registry half, Arabic words would
++	* render in the previous language's fonts over its string table.  The token order is the
++	* TEXT_LANGUAGE enum (GlobalData.h); GameEngine::init validates the registry token against
++	* Data\<token>\Language.ini at the next start and falls back to an installed language when the
++	* pick has no font file, so writing the pick verbatim can never strand the boot. */
++//-------------------------------------------------------------------------------------------------
++static void writeRegistryLanguageForTextLanguage( Int textLanguage )
++{
++#if !defined(_WIN32)
++	static const char *const tokens[ TEXT_LANGUAGE_COUNT ] =
++	{
++		"english", "turkish", "german", "ukrainian", "russian", "french", "arabic"
++	};
++	if( textLanguage < 0 || textLanguage >= TEXT_LANGUAGE_COUNT )
++		return;
++	const Bool ok = writeRegistryFile( AsciiString( "Language" ), AsciiString( tokens[ textLanguage ] ) );
++	fprintf( stderr, "[language] registry Language=%s write=%s (c48b)\n",
++		tokens[ textLanguage ], ok ? "ok" : "FAILED" );
++	fflush( stderr );
++#else
++	(void)textLanguage;
++#endif
++}
++
+ //-------------------------------------------------------------------------------------------------
+ /** The controls -> GlobalData and Options.ini, for every catalog row whose control the player moved.
+ 	*
+ 	* A control shows the value GlobalData held as the menu opened, and that can be something
+-	* Options.ini does not say: the launcher's -language, a -lighting switch, or ClassicGraphics
++	* Options.ini does not say: a -lighting switch, or ClassicGraphics
+ 	* forcing the light to Classic.  So only a row whose control now says something else is written;
+ 	* every other key stays as the launcher or the last Accept left it on disk. */
+ //-------------------------------------------------------------------------------------------------
+@@ -1317,6 +1346,8 @@ static void readCatalogWidgets( OptionPreferences &out )
+ 			{
+ 				def.set( optionDefaultValue( def ) );
+ 				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, optionDefaultValue( def ) );
++				if( strcmp( def.iniKey, "TextLanguage" ) == 0 )
++					writeRegistryLanguageForTextLanguage( optionDefaultValue( def ) );
+ 			}
+ 			continue;
+ 		}
+@@ -1370,6 +1401,8 @@ static void readCatalogWidgets( OptionPreferences &out )
+ 			pendingShellRebuild = TRUE;
+ 		def.set( value );
+ 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
++		if( strcmp( def.iniKey, "TextLanguage" ) == 0 )
++			writeRegistryLanguageForTextLanguage( value );
+ 	}
+ 
+ 	// saved for the next start, and still forced in this Classic run (GlobalData::parseGameDataDefinition)

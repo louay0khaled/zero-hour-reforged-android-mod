@@ -1,0 +1,2230 @@
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+index bdd05fb..90c47bc 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp
+@@ -32,6 +32,7 @@
+ #include "SdlPostChain.h"
+ #include "SdlProgramCache.h"
+ #include "SdlResourceMirror.h"
++#include "scene.h"	// (c48) SimpleSceneClass::Cull_Counts for the [cull] line
+ 
+ #include <stddef.h>
+ #include <stdlib.h>
+@@ -171,6 +172,8 @@ PosixDevice9::~PosixDevice9()
+ {
+ 	Release_Post(true);
+ 	Clear_Sun_Shadow();
++	Sun_Instancing_Release();
++	Const_Cache_Release();
+ 	Sun.reset();
+ 	Shore_End();
+ 	Release_Surfaces();
+@@ -641,6 +644,62 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
+ 		fflush(stderr);
+ 		CensusWater = CensusWaterPrims = 0;
+ 	}
++	// (c48) The draw-call split, every 900 presents (the [bench]
++	// cadence): recorded draws by category with their record CPU,
++	// the replay-side counters drained from the frame, the
++	// per-program deltas, and the cull census.  Diagnostic only.
++	if (PresentCount % 900 == 0) {
++		const SdlGpuFrame::DrawStats ds = Gpu->Take_Draw_Stats();
++		const unsigned long long total = (unsigned long long)(CatDraws[CAT_SHADOWCAP] + CatDraws[CAT_WATER]
++			+ CatDraws[CAT_2D] + CatDraws[CAT_RECEIVER] + CatDraws[CAT_ALPHA] + CatDraws[CAT_OPAQUE]);
++		fprintf(stderr, "[draws] present %u: total %llu shadowcap %llu water %llu 2d %llu receiver %llu alpha %llu opaque %llu"
++			" instanced %llu sortable %llu prims %llu shadowcap-prims %llu alpha-prims %llu refused %llu"
++			" replayed %llu merged %llu post %llu shadow-replayed %llu"
++			" shadowinst-groups %llu shadowinst-instances %llu shadowinst-fallback %llu shadowinst-refused %llu\n",
++			PresentCount, total,
++			(unsigned long long)CatDraws[CAT_SHADOWCAP], (unsigned long long)CatDraws[CAT_WATER],
++			(unsigned long long)CatDraws[CAT_2D], (unsigned long long)CatDraws[CAT_RECEIVER],
++			(unsigned long long)CatDraws[CAT_ALPHA], (unsigned long long)CatDraws[CAT_OPAQUE],
++			(unsigned long long)CatInstanced, (unsigned long long)CatSortable,
++			(unsigned long long)CatPrims, (unsigned long long)CatShadowPrims, (unsigned long long)CatAlphaPrims,
++			(unsigned long long)CatRefused,
++			(unsigned long long)ds.Draws, (unsigned long long)ds.MergedDraws, (unsigned long long)ds.PostDraws,
++			(unsigned long long)ds.ShadowDraws,
++			(unsigned long long)SunInstGroups, (unsigned long long)SunInstInstances,
++			(unsigned long long)SunInstFallbackDraws, (unsigned long long)SunInstRefused);
++		fprintf(stderr, "[draws-ms] present %u: shadowcap %.1f water %.1f 2d %.1f receiver %.1f alpha %.1f opaque %.1f\n",
++			PresentCount, CatMs[CAT_SHADOWCAP], CatMs[CAT_WATER], CatMs[CAT_2D],
++			CatMs[CAT_RECEIVER], CatMs[CAT_ALPHA], CatMs[CAT_OPAQUE]);
++		{
++			// Per-program deltas since the last emit (engine-program
++			// draws only: terrain/tree/water split for free).
++			std::string line;
++			for (std::map<std::string, unsigned int>::const_iterator it = EngineProgramDraws.begin(); it != EngineProgramDraws.end(); ++it) {
++				const unsigned int before = LastProgramDraws[it->first];
++				if (it->second > before) {
++					char piece[160];
++					snprintf(piece, sizeof(piece), " %s +%u", it->first.c_str(), it->second - before);
++					line += piece;
++				}
++			}
++			if (!line.empty())
++				fprintf(stderr, "[draws] programs:%s\n", line.c_str());
++			LastProgramDraws = EngineProgramDraws;
++		}
++		{
++			static unsigned long long last_tested = 0, last_rejected = 0, last_forced = 0, last_visible = 0;
++			unsigned long long tested = 0, rejected = 0, forced = 0, visible = 0;
++			SimpleSceneClass::Cull_Counts(tested, rejected, forced, visible);
++			fprintf(stderr, "[cull] present %u: tested %llu rejected %llu forced %llu visible %llu\n",
++				PresentCount, tested - last_tested, rejected - last_rejected,
++				forced - last_forced, visible - last_visible);
++			last_tested = tested; last_rejected = rejected; last_forced = forced; last_visible = visible;
++		}
++		fflush(stderr);
++		for (int c = 0; c < CAT_COUNT; ++c) { CatDraws[c] = 0; CatMs[c] = 0.0; }
++		CatPrims = CatShadowPrims = CatAlphaPrims = CatInstanced = CatSortable = CatRefused = 0;
++		SunInstGroups = SunInstInstances = SunInstFallbackDraws = SunInstRefused = 0;
++	}
+ 	Dump_Frame_If_Asked();
+ 	if (Sdl_Creation_Log_Asked()) {
+ 		// Every frame over 50 ms, beside the creation log's lines, to line them up.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+index 86e96d6..e91f586 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.h
+@@ -50,6 +50,7 @@
+ #include "Platform/D3D9Posix.h"
+ #include "Platform/WaterShoreOverlay.h"
+ #include "Platform/WaterHullVisualLayout.h"
++#include "SunInstancing.h"
+ #include <memory>
+ 
+ #include <atomic>
+@@ -67,6 +68,8 @@ class SdlSamplerCache;
+ struct CombinerDescription;
+ struct VertexPipelineDescription;
+ struct SdlVertexConstants;
++struct SdlRecordedDraw;
++struct SdlPipelineKey;
+ struct SdlPixelConstants;
+ struct SdlWaterPixelConstants;
+ struct SdlWaterVisualPixelConstants;
+@@ -529,7 +532,7 @@ protected:
+ 	/// or a standalone render target's.
+ 	struct SDL_GPUTexture *Gpu_Texture_Of(IDirect3DSurface9 *surface, std::string &refusal);
+ 	/// ZH_GPU_TRACE's draws: their state and first vertices, a development aid until A3d's capture.
+-	void Trace_Draw_If_Asked(const DrawCall &call, const std::string &programs, class PosixVertexBuffer9 *vertex_buffer,
++	void Trace_Draw_If_Asked(const DrawCall &call, const struct SdlProgram &vertex_program, const struct SdlProgram &pixel_program, class PosixVertexBuffer9 *vertex_buffer,
+ 		unsigned int stride);
+ 	/// ZH_GPU_DUMP_FRAMES' frames to ZH_GPU_DUMP_DIR, a development aid until A3d's capture.
+ 	void Dump_Frame_If_Asked();
+@@ -581,6 +584,49 @@ protected:
+ 	// it also gates Prepare_Water_Snapshot and the scene-colour/depth
+ 	// binding, which the classic path must not trigger.
+ 	uint64_t CensusWater = 0, CensusWaterPrims = 0;
++	// (c48) Draw-call classification for the [draws] line: every
++	// accepted draw lands in exactly one category (first-match:
++	// shadowcap > water > 2d > receiver > alpha > opaque), with its
++	// record+resolve CPU milliseconds.  Counts and ms reset at each
++	// [draws] emit (every 900 presents).  Diagnostic only: nothing
++	// here changes what is drawn.
++	enum DrawCategory { CAT_SHADOWCAP = 0, CAT_WATER, CAT_2D, CAT_RECEIVER, CAT_ALPHA, CAT_OPAQUE, CAT_COUNT };
++	uint64_t CatDraws[CAT_COUNT] = {};
++	double CatMs[CAT_COUNT] = {};
++	uint64_t CatPrims = 0, CatShadowPrims = 0, CatAlphaPrims = 0;
++	uint64_t CatInstanced = 0, CatSortable = 0, CatRefused = 0;
++	std::map<std::string, unsigned int> LastProgramDraws;	///< EngineProgramDraws at the last [draws] emit
++	// (c48) Sun shadow-caster instancing (SunInstancing.h): opt-in via
++	// gx-shadowinst.flag, read at each capture.  Eligible casters
++	// accumulate during the capture; the flush records one instanced
++	// draw per group of two or more and everything else old-way, with
++	// per-group fallback on any failure.  Counters feed the [draws]
++	// line and reset with the categories above.  The old-way draws
++	// live in SunInstancingState (PosixDevice9SunShadow.cpp) so this
++	// header needs no WW3D2 include: the selfcheck target compiles it
++	// without one.
++	struct SunInstancingState;
++	bool SunInstancingOn = false;
++	SunInstanceAccumulator SunInstAccum;
++	SunInstancingState *SunInstState = NULL;
++	uint64_t SunInstGroups = 0, SunInstInstances = 0, SunInstFallbackDraws = 0, SunInstRefused = 0;
++	/// True when the draw was accumulated (the caller must not record
++	/// it); false records old-way.  Eligibility is the caller's facts.
++	bool Sun_Instancing_Try(const SdlRecordedDraw &draw, const SdlVertexConstants &constants,
++		const VertexPipelineDescription &vertex, const SdlPipelineKey &key, const SunInstanceEligibility &eligibility);
++	/// Records everything accumulated, instanced where provable.
++	/// Caller sets the sun target first; safe to call when empty.
++	void Sun_Instancing_Flush();
++	/// Frees the instancing state (destructor).
++	void Sun_Instancing_Release();
++	// (c48) Build_Constants block caches (PosixDevice9Draw.cpp): the
++	// matrix block and the light/material block are pure functions of
++	// byte-identical inputs, so a memcmp hit reuses the stored output
++	// bytes.  State lives in the .cpp (WW3D2 sizes stay out of this
++	// header, as with SunInstancingState).
++	struct ConstCacheState;
++	mutable ConstCacheState *ConstCache = NULL;
++	void Const_Cache_Release();
+ 	std::map<std::string, unsigned int> DrawRefusals;
+ 	std::map<std::string, unsigned int> EngineProgramDraws;	///< draws recorded with a transcribed half, by its name (A3e)
+ 	RenderWindow Window;				///< null under -headless
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+index 7785a8b..f5a0938 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp
+@@ -453,6 +453,43 @@ static void colour_value(const D3DCOLORVALUE &colour, float out[4])
+ 	out[3] = colour.a;
+ }
+ 
++// (c48) Build_Constants block caches.  The vertex constants split
++// into two blocks, each a pure function of byte-identical inputs:
++// the matrix block (world/view/projection + texture matrices) and
++// the light/material block (view, material, ambient/fog states,
++// viewport, the chosen light set).  A memcmp hit on the packed
++// inputs reuses the stored output bytes -- byte-identical to
++// rebuilding, by construction.  The input census is the function
++// body below: every member it reads is in one of the two keys
++// (Static_Lighting_Matches is computed once; it is pure).
++struct PosixDevice9::ConstCacheState
++{
++	bool MatrixValid = false;
++	float MatrixKey[16 * (3 + MAXIMUM_VERTEX_STAGES)];
++	float MatrixBlock[16 * (3 + MAXIMUM_VERTEX_STAGES)];	///< WVP + WorldView + NormalTransform + TextureMatrix
++
++	struct LightKey
++	{
++		float View[16];
++		D3DMATERIAL9 Material;
++		RenderUInt32 Ambient, FogStart, FogEnd, FogDensity;
++		uint32_t ViewportWidth, ViewportHeight;
++		uint32_t Flags;				///< HemiAmbient | SunActive | staticLights | staticMatches
++		RenderUInt32 ChosenAmbient;
++		uint8_t Enabled[LIGHT_COUNT];
++		D3DLIGHT9 Lights[LIGHT_COUNT];
++	};
++	bool LightValid = false;
++	LightKey LightKeyStored;
++	float LightBlock[(sizeof(SdlVertexConstants) - offsetof(SdlVertexConstants, MaterialAmbient)) / sizeof(float)];
++};
++
++void PosixDevice9::Const_Cache_Release()
++{
++	delete ConstCache;
++	ConstCache = NULL;
++}
++
+ void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights) const
+ {
+ 	memset(&vertex, 0, sizeof(vertex));
+@@ -461,58 +498,114 @@ void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants
+ 	const float *world = &Transforms[D3DTS_WORLD]._11;
+ 	const float *view = &Transforms[D3DTS_VIEW]._11;
+ 	const float *projection = &Transforms[D3DTS_PROJECTION]._11;
+-	float world_view[16];
+-	multiply(world, view, world_view);
+-	multiply(world_view, projection, vertex.WorldViewProjection);
+-	memcpy(vertex.WorldView, world_view, sizeof(world_view));
+-	inverse_transpose(world_view, vertex.NormalTransform);
+-	for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
+-		memcpy(vertex.TextureMatrix[stage], &Transforms[D3DTS_TEXTURE0 + stage]._11, 16 * sizeof(float));
+-	}
+-
+-	colour_value(Material.Ambient, vertex.MaterialAmbient);
+-	colour_value(Material.Diffuse, vertex.MaterialDiffuse);
+-	colour_value(Material.Specular, vertex.MaterialSpecular);
+-	colour_value(Material.Emissive, vertex.MaterialEmissive);
+-	vertex.MaterialPower[0] = Material.Power;
+-	// The shared sky/ground blend needs world up expressed in the current camera space.
+-	if (HemiAmbient && !SunActive) memcpy(vertex.MaterialPower + 1, view + 8, 3 * sizeof(float));
+-	colour_of(staticLights && Static_Lighting_Matches() ? StaticAmbient : RenderStates[D3DRS_AMBIENT], vertex.GlobalAmbient);
+-	// Fog start, end and density are floats carried in DWORD states.
+-	memcpy(&vertex.FogParameters[0], &RenderStates[D3DRS_FOGSTART], sizeof(float));
+-	memcpy(&vertex.FogParameters[1], &RenderStates[D3DRS_FOGEND], sizeof(float));
+-	memcpy(&vertex.FogParameters[2], &RenderStates[D3DRS_FOGDENSITY], sizeof(float));
+-	vertex.ViewportInverse[0] = Viewport.Width != 0 ? 1.0f / (float)Viewport.Width : 0.0f;
+-	vertex.ViewportInverse[1] = Viewport.Height != 0 ? 1.0f / (float)Viewport.Height : 0.0f;
+-
+-	// The enabled lights in the order Build_Vertex_Description packed them.  The attenuation and the
+-	// spot cone as DX8Wrapper hands them to the Direct3D 11 backend: {a0, a1, a2, range} and
+-	// {cos(theta / 2), cos(phi / 2), falloff, 0}.
+-	const bool *enabled = staticLights && Static_Lighting_Matches() ? StaticLightsEnabled : LightsEnabled;
+-	const D3DLIGHT9 *lights = staticLights && Static_Lighting_Matches() ? StaticLights : Lights;
+-	unsigned slot = 0;
+-	for (unsigned index = 0; index < LIGHT_COUNT && slot < MAXIMUM_VERTEX_LIGHTS; ++index) {
+-		if (!enabled[index]) {
+-			continue;
++	const bool cache = Sdl_Draw_Cache_Enabled();
++	if (cache && ConstCache == NULL) ConstCache = new ConstCacheState();
++
++	bool matrix_hit = false;
++	if (cache && ConstCache->MatrixValid) {
++		float key[16 * (3 + MAXIMUM_VERTEX_STAGES)];
++		memcpy(key, world, 16 * sizeof(float));
++		memcpy(key + 16, view, 16 * sizeof(float));
++		memcpy(key + 32, projection, 16 * sizeof(float));
++		for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage)
++			memcpy(key + 48 + stage * 16, &Transforms[D3DTS_TEXTURE0 + stage]._11, 16 * sizeof(float));
++		if (memcmp(key, ConstCache->MatrixKey, sizeof(key)) == 0) {
++			memcpy(&vertex.WorldViewProjection, ConstCache->MatrixBlock, sizeof(ConstCache->MatrixBlock));
++			matrix_hit = true;
++		}
++	}
++	if (!matrix_hit) {
++		float world_view[16];
++		multiply(world, view, world_view);
++		multiply(world_view, projection, vertex.WorldViewProjection);
++		memcpy(vertex.WorldView, world_view, sizeof(world_view));
++		inverse_transpose(world_view, vertex.NormalTransform);
++		for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
++			memcpy(vertex.TextureMatrix[stage], &Transforms[D3DTS_TEXTURE0 + stage]._11, 16 * sizeof(float));
++		}
++		if (cache) {
++			memcpy(ConstCache->MatrixKey, world, 16 * sizeof(float));
++			memcpy(ConstCache->MatrixKey + 16, view, 16 * sizeof(float));
++			memcpy(ConstCache->MatrixKey + 32, projection, 16 * sizeof(float));
++			for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage)
++				memcpy(ConstCache->MatrixKey + 48 + stage * 16, &Transforms[D3DTS_TEXTURE0 + stage]._11, 16 * sizeof(float));
++			memcpy(ConstCache->MatrixBlock, &vertex.WorldViewProjection, sizeof(ConstCache->MatrixBlock));
++			ConstCache->MatrixValid = true;
++		}
++	}
++
++	const bool static_matches = staticLights && Static_Lighting_Matches();
++	const bool *enabled = static_matches ? StaticLightsEnabled : LightsEnabled;
++	const D3DLIGHT9 *lights = static_matches ? StaticLights : Lights;
++	bool light_hit = false;
++	ConstCacheState::LightKey light_key;
++	if (cache) {
++		memset(&light_key, 0, sizeof(light_key));
++		memcpy(light_key.View, view, sizeof(light_key.View));
++		light_key.Material = Material;
++		light_key.Ambient = RenderStates[D3DRS_AMBIENT];
++		light_key.FogStart = RenderStates[D3DRS_FOGSTART];
++		light_key.FogEnd = RenderStates[D3DRS_FOGEND];
++		light_key.FogDensity = RenderStates[D3DRS_FOGDENSITY];
++		light_key.ViewportWidth = Viewport.Width;
++		light_key.ViewportHeight = Viewport.Height;
++		light_key.Flags = (HemiAmbient ? 1u : 0u) | (SunActive ? 2u : 0u) | (staticLights ? 4u : 0u) | (static_matches ? 8u : 0u);
++		light_key.ChosenAmbient = static_matches ? StaticAmbient : RenderStates[D3DRS_AMBIENT];
++		for (unsigned i = 0; i < LIGHT_COUNT; ++i) light_key.Enabled[i] = enabled[i] ? 1 : 0;
++		memcpy(light_key.Lights, lights, sizeof(light_key.Lights));
++		if (ConstCache->LightValid && memcmp(&light_key, &ConstCache->LightKeyStored, sizeof(light_key)) == 0) {
++			memcpy(&vertex.MaterialAmbient, ConstCache->LightBlock, sizeof(ConstCache->LightBlock));
++			light_hit = true;
++		}
++	}
++	if (!light_hit) {
++		colour_value(Material.Ambient, vertex.MaterialAmbient);
++		colour_value(Material.Diffuse, vertex.MaterialDiffuse);
++		colour_value(Material.Specular, vertex.MaterialSpecular);
++		colour_value(Material.Emissive, vertex.MaterialEmissive);
++		vertex.MaterialPower[0] = Material.Power;
++		// The shared sky/ground blend needs world up expressed in the current camera space.
++		if (HemiAmbient && !SunActive) memcpy(vertex.MaterialPower + 1, view + 8, 3 * sizeof(float));
++		colour_of(static_matches ? StaticAmbient : RenderStates[D3DRS_AMBIENT], vertex.GlobalAmbient);
++		// Fog start, end and density are floats carried in DWORD states.
++		memcpy(&vertex.FogParameters[0], &RenderStates[D3DRS_FOGSTART], sizeof(float));
++		memcpy(&vertex.FogParameters[1], &RenderStates[D3DRS_FOGEND], sizeof(float));
++		memcpy(&vertex.FogParameters[2], &RenderStates[D3DRS_FOGDENSITY], sizeof(float));
++		vertex.ViewportInverse[0] = Viewport.Width != 0 ? 1.0f / (float)Viewport.Width : 0.0f;
++		vertex.ViewportInverse[1] = Viewport.Height != 0 ? 1.0f / (float)Viewport.Height : 0.0f;
++
++		// The enabled lights in the order Build_Vertex_Description packed them.  The attenuation and the
++		// spot cone as DX8Wrapper hands them to the Direct3D 11 backend: {a0, a1, a2, range} and
++		// {cos(theta / 2), cos(phi / 2), falloff, 0}.
++		unsigned slot = 0;
++		for (unsigned index = 0; index < LIGHT_COUNT && slot < MAXIMUM_VERTEX_LIGHTS; ++index) {
++			if (!enabled[index]) {
++				continue;
++			}
++			const D3DLIGHT9 &light = lights[index];
++			const float position[3] = { light.Position.x, light.Position.y, light.Position.z };
++			const float direction[3] = { light.Direction.x, light.Direction.y, light.Direction.z };
++			float (*fields)[4] = vertex.LightFields[slot];
++			transform_point(position, view, fields[0]);
++			transform_direction(direction, view, fields[1]);
++			colour_value(light.Diffuse, fields[2]);
++			colour_value(light.Specular, fields[3]);
++			fields[4][0] = light.Attenuation0;
++			fields[4][1] = light.Attenuation1;
++			fields[4][2] = light.Attenuation2;
++			fields[4][3] = light.Range;
++			fields[5][0] = cosf(light.Theta * 0.5f);
++			fields[5][1] = cosf(light.Phi * 0.5f);
++			fields[5][2] = light.Falloff;
++			fields[5][3] = 0.0f;
++			colour_value(light.Ambient, fields[6]);
++			++slot;
++		}
++		if (cache) {
++			ConstCache->LightKeyStored = light_key;
++			memcpy(ConstCache->LightBlock, &vertex.MaterialAmbient, sizeof(ConstCache->LightBlock));
++			ConstCache->LightValid = true;
+ 		}
+-		const D3DLIGHT9 &light = lights[index];
+-		const float position[3] = { light.Position.x, light.Position.y, light.Position.z };
+-		const float direction[3] = { light.Direction.x, light.Direction.y, light.Direction.z };
+-		float (*fields)[4] = vertex.LightFields[slot];
+-		transform_point(position, view, fields[0]);
+-		transform_direction(direction, view, fields[1]);
+-		colour_value(light.Diffuse, fields[2]);
+-		colour_value(light.Specular, fields[3]);
+-		fields[4][0] = light.Attenuation0;
+-		fields[4][1] = light.Attenuation1;
+-		fields[4][2] = light.Attenuation2;
+-		fields[4][3] = light.Range;
+-		fields[5][0] = cosf(light.Theta * 0.5f);
+-		fields[5][1] = cosf(light.Phi * 0.5f);
+-		fields[5][2] = light.Falloff;
+-		fields[5][3] = 0.0f;
+-		colour_value(light.Ambient, fields[6]);
+-		++slot;
+ 	}
+ }
+ 
+@@ -653,6 +746,7 @@ static bool is_dynamic(IDirect3DIndexBuffer9 *buffer)
+ bool PosixDevice9::Refuse_Draw(const std::string &reason)
+ {
+ 	if (SunActive) SunFailed = true;
++	++CatRefused;	// (c48) every refusal, for the [draws] window count
+ 	// (c46) Pretransformed (2D/UI) refusals carry a " [2D]" suffix, so
+ 	// the census tells a UI collapse from a scene collapse: the reason
+ 	// string is the aggregation key, so the suffix splits it.  FVF is
+@@ -668,8 +762,13 @@ bool PosixDevice9::Refuse_Draw(const std::string &reason)
+ 
+ // A development aid until A3d's capture: ZH_GPU_TRACE="1024x1024" prints the state of each draw whose
+ // stage-0 texture is that size, once per distinct program pair and texture, with its first vertices.
+-void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &programs,
+-	PosixVertexBuffer9 *vertex_buffer, unsigned int stride)
++// (c48) The programs string is built only after every gate below has
++// passed: it heap-allocated on every draw (keys run 30-80 chars, past
++// SSO) for a diagnostic that almost never prints.  The gate reads
++// level 0's size directly instead of GetLevelDesc's virtual call +
++// struct fill (fillDesc reports exactly image.width()/height()).
++void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const SdlProgram &vertex_program,
++	const SdlProgram &pixel_program, PosixVertexBuffer9 *vertex_buffer, unsigned int stride)
+ {
+ 	static const char *trace = getenv("ZH_GPU_TRACE");
+ 	/* (1.30.19) The infantry-skin investigation: with no ZH_GPU_TRACE set, still trace the
+@@ -685,9 +784,8 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
+ 		return;
+ 	}
+ 	if (skin_watch) {
+-		D3DSURFACE_DESC desc;
+-		static_cast<IDirect3DTexture9 *>(Textures[0])->GetLevelDesc(0, &desc);
+-		if (desc.Width > 256 || desc.Height > 256) {
++		const PosixImage &level0 = static_cast<PosixTexture9 *>(Textures[0])->level(0);
++		if (level0.width() > 256 || level0.height() > 256) {
+ 			return;
+ 		}
+ 		trace = "skinwatch";
+@@ -703,9 +801,8 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
+ 		if (sscanf(trace, "%ux%u", &width, &height) != 2) {
+ 			return;
+ 		}
+-		D3DSURFACE_DESC desc;
+-		static_cast<IDirect3DTexture9 *>(Textures[0])->GetLevelDesc(0, &desc);
+-		if (desc.Width != width || desc.Height != height) {
++		const PosixImage &level0 = static_cast<PosixTexture9 *>(Textures[0])->level(0);
++		if (level0.width() != width || level0.height() != height) {
+ 			return;
+ 		}
+ 	}
+@@ -713,6 +810,7 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
+ 	if (skin_watch && seen.size() > 24) {
+ 		return;
+ 	}
++	const std::string programs = vertex_program.Key + " | " + pixel_program.Key;
+ 	char texture_name[32];
+ 	snprintf(texture_name, sizeof(texture_name), "%p", (void *)Textures[0]);
+ 	if (!seen.insert(programs + " " + texture_name).second || seen.size() > 64) {
+@@ -911,13 +1009,17 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
+ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ {
+ 	// PERF1: the CPU time spent here, added to the frame's when ZH_GPU_TIMING asks.
++	// (c48) Always on: the [bench] draw column and the [draws]
++	// per-category milliseconds read it in normal play too.  Two
++	// clock reads per draw (~50 ns) against a ~24 us draw.
+ 	struct DrawTimer
+ 	{
+ 		double *Into;
+ 		Uint64 Start;
+ 		explicit DrawTimer(double *into) : Into(into), Start(into != NULL ? SDL_GetTicksNS() : 0) {}
++		double ElapsedMs() const { return Into != NULL ? (double)(SDL_GetTicksNS() - Start) / 1.0e6 : 0.0; }
+ 		~DrawTimer() { if (Into != NULL) *Into += (double)(SDL_GetTicksNS() - Start) / 1.0e6; }
+-	} timer(Timing_Is_Asked() ? &TimingDrawMs : NULL);
++	} timer(&TimingDrawMs);
+ 	// PERF1's hitch hunt: with ZH_GPU_CREATION_LOG, a draw over 20 ms says how long each of its phases took.
+ 	struct PhaseClock
+ 	{
+@@ -994,6 +1096,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 
+ 	Mirrors->Collect_Dead();
+ 	if (Gpu->Batch_Is_Full()) {
++		// (c48) Accumulated sun casters record before the batch goes
++		// out, while the sun target is current.
++		if (SunActive && !SunInstAccum.Empty()) {
++			SdlTarget sun;
++			if (Sun_Target(sun)) Gpu->Set_Target(sun);
++			Sun_Instancing_Flush();
++		}
+ 		if (!Gpu->Flush()) { Refuse_Draw("batch submission failed"); return D3D_OK; }
+ 	}
+ 	phases.Mark("dead+full");
+@@ -1021,9 +1130,24 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 	// The programs and the pipeline.
+ 	std::string refusal;
+ 	SdlVertexLayout layout;
+-	if (!Sdl_Vertex_Layout(FVF, layout, refusal)) {
+-		Refuse_Draw("the vertex format: " + refusal);
+-		return D3D_OK;
++	// (c48) Sdl_Vertex_Layout is a pure function of FVF and only its
++	// stride is read per draw: memoize by FVF (direct-mapped,
++	// verified by equality).  Refusals are not memoized.
++	{
++		struct StrideMemo { RenderUInt32 Fvf = 0; unsigned int Stride = 0; bool Valid = false; };
++		static StrideMemo stride_memo[64];
++		StrideMemo &memo = stride_memo[(FVF * 2654435761u) >> 26];
++		if (Sdl_Draw_Cache_Enabled() && memo.Valid && memo.Fvf == FVF) {
++			layout.Stride = memo.Stride;
++		} else {
++			if (!Sdl_Vertex_Layout(FVF, layout, refusal)) {
++				Refuse_Draw("the vertex format: " + refusal);
++				return D3D_OK;
++			}
++			memo.Fvf = FVF;
++			memo.Stride = layout.Stride;
++			memo.Valid = true;
++		}
+ 	}
+ 	CombinerDescription combiner;
+ 	VertexPipelineDescription vertex;
+@@ -1679,8 +1803,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		draw.Count = reads;
+ 	}
+ 
+-	Trace_Draw_If_Asked(call, vertex_program->Key + " | " + pixel_program->Key,
+-		vertex_buffer, stride);
++	Trace_Draw_If_Asked(call, *vertex_program, *pixel_program, vertex_buffer, stride);
+ 	if (Capture_Is_Asked()) {
+ 		// The signature: both programs' keys, and the pipeline key's bytes (the pipeline's states, formats
+ 		// and target format), so every pipeline the game makes has a draw to replay.  The key's shaders are
+@@ -1852,7 +1975,39 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		&& draw.PixelWaterConstantsSize[1] == 0
+ 		&& draw.PixelWaterConstantsSize[2] == 0
+ 		&& draw.InstanceCount <= 1;
+-	Gpu->Record_Draw(draw);
++	// (c48) Sun-caster instancing: an eligible caster accumulates
++	// instead of recording; the capture's flush records it instanced
++	// or old-way.  The counting below is unchanged -- DrawsRecorded
++	// and the categories count Gpu_Draws, not replay draws -- and
++	// CatInstanced stays a replay-side fact (the [draws] shadowinst
++	// fields carry the instancing counts).
++	bool sun_accumulated = false;
++	if (SunActive && SunInstancingOn) {
++		SunInstanceEligibility eligibility;
++		eligibility.SunActive = true;
++		eligibility.VertexEngineNone = vertex_engine == ENGINE_SHADER_NONE;
++		eligibility.PixelEngineNone = pixel_engine == ENGINE_SHADER_NONE;
++		eligibility.AlphaTest = combiner.PixelPipeline.AlphaTestEnabled;
++		eligibility.DrawEffect = combiner.DrawEffect != 0;
++		eligibility.SmokeGlow = combiner.SmokeGlow;
++		eligibility.ShadowReceiving = combiner.ShadowReceiving;
++		eligibility.ZFuncLessOrLessEqual = states[D3DRS_ZFUNC] == D3DCMP_LESS || states[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL;
++		eligibility.Indexed = call.Indexed;
++		eligibility.ListOrStrip = call.Type == D3DPT_TRIANGLELIST || call.Type == D3DPT_TRIANGLESTRIP;
++		eligibility.Fan = fan;
++		eligibility.UserPointers = user;
++		eligibility.StageVertices = stage_vertices;
++		eligibility.StageIndices = stage_indices;
++		eligibility.HasVertexBuffer = draw.VertexBuffer != NULL;
++		eligibility.HasIndexBuffer = draw.IndexBuffer != NULL;
++		eligibility.VertexSamplers = draw.VertexSamplerCount != 0;
++		eligibility.VertexConstantsFull = draw.VertexConstantsSize == sizeof(SdlVertexConstants);
++		eligibility.WaterVertexConstants = draw.VertexWaterConstantsSize != 0;
++		eligibility.PositionXYZ = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZ;
++		eligibility.FftWater = fft_water;
++		sun_accumulated = Sun_Instancing_Try(draw, vertex_constants, vertex, key, eligibility);
++	}
++	if (!sun_accumulated) Gpu->Record_Draw(draw);
+ 	// (c46) Water census: every recorded water draw, modern or
+ 	// classic or foam (see the header note).  water_draw below stays
+ 	// modern-only; this count is the census only.
+@@ -1894,6 +2049,27 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
+ 		}
+ 	}
+ 	++DrawsRecorded;
++	// (c48) Classify the accepted draw for the [draws] line
++	// (first-match priority; see PosixDevice9.h).  The milliseconds
++	// are this draw's record+resolve CPU so far.
++	{
++		const bool water_draw = pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER
++			|| pixel_engine == ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_CLASSIC_RIVER
++			|| pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID_FOAM;
++		const int cat = SunActive ? CAT_SHADOWCAP
++			: water_draw ? CAT_WATER
++			: (FVF & D3DFVF_XYZRHW) != 0 ? CAT_2D
++			: combiner.ShadowReceiving ? CAT_RECEIVER
++			: RenderStates[D3DRS_ALPHABLENDENABLE] ? CAT_ALPHA
++			: CAT_OPAQUE;
++		++CatDraws[cat];
++		CatMs[cat] += timer.ElapsedMs();
++		CatPrims += reads / 3;
++		if (cat == CAT_SHADOWCAP) CatShadowPrims += reads / 3;
++		if (cat == CAT_ALPHA) CatAlphaPrims += reads / 3;
++		if (draw.InstanceCount > 1) ++CatInstanced;
++		if (draw.SortableOpaque) ++CatSortable;
++	}
+ 	if (vertex_engine != ENGINE_SHADER_NONE || pixel_engine != ENGINE_SHADER_NONE) {
+ 		++EngineProgramDraws[EngineShader_Name((EngineShaderProgram)(vertex_engine != ENGINE_SHADER_NONE
+ 			? vertex_engine : pixel_engine))];
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
+index 121a69e..fdcc7e4 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp
+@@ -7,6 +7,7 @@
+ #include "dx11runtime.h"	// the lights bridge: the kept lights and the gate's registration
+ #include "SdlConstants.h"
+ #include "SdlPipelineCache.h"
++#include "SdlProgramCache.h"
+ #include "SdlRenderMatrix.h"
+ #include "engineshader.h"
+ #include "Platform/SunShadow.h"
+@@ -81,6 +82,131 @@ struct PosixDevice9::SunCapture {
+ #undef SUN_REFS
+ #undef SUN_REF_ARRAYS
+ 
++// (c48) Sun shadow-caster instancing (SunInstancing.h has the proof).
++// Try accumulates an eligible caster with its full old-way draw;
++// Flush records one instanced draw per group of two or more, with
++// per-group old-way fallback on any failure, so instancing can never
++// lose a shadow or fail the capture.  The old-way draws live here,
++// not in PosixDevice9.h: they hold WW3D2 types by value, and the
++// selfcheck target compiles the header without a WW3D2 include path.
++struct PosixDevice9::SunInstancingState
++{
++    struct FallbackDraw
++    {
++        SdlRecordedDraw Draw;
++        VertexPipelineDescription Vertex;
++        SdlPipelineKey Key;
++    };
++    std::vector<FallbackDraw> Fallback;
++};
++
++bool PosixDevice9::Sun_Instancing_Try(const SdlRecordedDraw &draw, const SdlVertexConstants &constants,
++    const VertexPipelineDescription &vertex, const SdlPipelineKey &key, const SunInstanceEligibility &eligibility)
++{
++    static_assert(offsetof(SdlVertexConstants, WorldViewProjection) == 0,
++        "the instance matrix is the constants' first 16 floats");
++    if (!SunInstancingOn || !Sun_Instance_Eligible(eligibility)) return false;
++    if (SunInstState == NULL) SunInstState = new SunInstancingState();
++    SunInstanceKey instance_key;
++    instance_key.Pipeline = draw.Pipeline;
++    instance_key.VertexBuffer = draw.VertexBuffer;
++    instance_key.VertexOffset = draw.VertexOffset;
++    instance_key.IndexBuffer = draw.IndexBuffer;
++    instance_key.IndexOffset = draw.IndexOffset;
++    instance_key.IndexSize = draw.IndexSize;
++    instance_key.First = draw.First;
++    instance_key.Count = draw.Count;
++    instance_key.BaseVertex = draw.BaseVertex;
++    memcpy(instance_key.Viewport, draw.Viewport, sizeof(instance_key.Viewport));
++    memcpy(instance_key.Scissor, draw.Scissor, sizeof(instance_key.Scissor));
++    instance_key.StencilReference = draw.StencilReference;
++    SunInstancingState::FallbackDraw fallback;
++    fallback.Draw = draw;
++    fallback.Vertex = vertex;
++    fallback.Key = key;
++    SunInstAccum.Add(instance_key, constants.WorldViewProjection, (uint32_t)SunInstState->Fallback.size());
++    SunInstState->Fallback.push_back(fallback);
++    return true;
++}
++
++void PosixDevice9::Sun_Instancing_Flush()
++{
++    if (SunInstAccum.Empty() || SunInstState == NULL) { SunInstAccum.Clear(); return; }
++    // Flush-if-full BEFORE the storage buffer exists: its upload and
++    // retirement belong to the batch that records the instanced
++    // draws, so no Flush may intervene between creation and records.
++    // (Recording past the full threshold is safe: Record_Draw only
++    // appends; the threshold bounds staging, and one capture's
++    // casters are a bounded overshoot.)
++    if (Gpu->Batch_Is_Full()) Gpu->Flush();
++    const std::vector<SunInstanceEntry> &entries = SunInstAccum.Entries();
++    const std::vector<SunInstanceGroup> groups = SunInstAccum.Groups();
++    std::vector<char> grouped(entries.size(), 0);
++    std::vector<uint32_t> first_instance;
++    SDL_GPUBuffer *instances = NULL;
++    if (!groups.empty()) {
++        std::vector<float> wvps;
++        for (size_t g = 0; g < groups.size(); ++g) {
++            first_instance.push_back((uint32_t)(wvps.size() / 16));
++            for (size_t i = 0; i < groups[g].Entries.size(); ++i) {
++                const uint32_t at = groups[g].Entries[i];
++                grouped[at] = 1;
++                wvps.insert(wvps.end(), entries[at].Wvp, entries[at].Wvp + 16);
++            }
++        }
++        instances = Gpu->New_Storage_Buffer(wvps.data(), (uint32_t)(wvps.size() * sizeof(float)));
++    }
++    for (size_t g = 0; g < groups.size(); ++g) {
++        const SunInstancingState::FallbackDraw &tmpl = SunInstState->Fallback[entries[groups[g].Entries[0]].FallbackIndex];
++        bool done = false;
++        if (instances != NULL) {
++            const SdlProgram &program = Programs->Sun_Instanced_Vertex_Program(tmpl.Vertex);
++            if (program.Shader != NULL) {
++                SdlPipelineKey key = tmpl.Key;
++                key.VertexShader = program.Shader;
++                SDL_GPUGraphicsPipeline *pipeline = Pipelines->Pipeline(key);
++                if (pipeline != NULL) {
++                    SdlRecordedDraw draw = tmpl.Draw;
++                    draw.Pipeline = pipeline;
++                    draw.InstanceCount = (uint32_t)groups[g].Entries.size();
++                    draw.VertexStorageCount = 1;
++                    draw.VertexStorageBuffers[0] = instances;
++                    const uint32_t base[4] = { first_instance[g], 0, 0, 0 };
++                    draw.VertexWaterConstants = Gpu->Constants(0, base, sizeof(base), 1);
++                    draw.VertexWaterConstantsSize = sizeof(base);
++                    draw.SortableOpaque = false;
++                    Gpu->Record_Draw(draw);
++                    ++SunInstGroups;
++                    SunInstInstances += groups[g].Entries.size();
++                    done = true;
++                }
++            }
++            if (!done) ++SunInstRefused;
++        }
++        if (!done) {
++            for (size_t i = 0; i < groups[g].Entries.size(); ++i) {
++                Gpu->Record_Draw(SunInstState->Fallback[entries[groups[g].Entries[i]].FallbackIndex].Draw);
++                ++SunInstFallbackDraws;
++            }
++        }
++    }
++    for (size_t i = 0; i < entries.size(); ++i) {
++        if (!grouped[i]) {
++            Gpu->Record_Draw(SunInstState->Fallback[entries[i].FallbackIndex].Draw);
++            ++SunInstFallbackDraws;
++        }
++    }
++    SunInstAccum.Clear();
++    SunInstState->Fallback.clear();
++}
++
++void PosixDevice9::Sun_Instancing_Release()
++{
++    delete SunInstState;
++    SunInstState = NULL;
++    SunInstAccum.Clear();
++}
++
+ bool PosixDevice9::Begin_Sun_Shadow(unsigned size)
+ {
+     // Refusing re-entry must leave the outer capture intact.
+@@ -101,6 +227,8 @@ bool PosixDevice9::Begin_Sun_Shadow(unsigned size)
+     Sun->Target = target;
+     Sun->FirstDraw = DrawsRecorded;
+     SunActive = true;
++    // (c48) The instancing opt-in is re-read per capture (A/B toggle).
++    SunInstancingOn = Sdl_Shadow_Instancing_Opted_In();
+     SunCasterEffect = DRAW_EFFECT_NONE;
+     SunFailed = false;
+     Viewport = {0, 0, size, size, 0.0f, 1.0f};
+@@ -130,6 +258,11 @@ bool PosixDevice9::End_Sun_Shadow(bool *submission_ok)
+         Sun->ViewProjection[row*4+1] -= Sun->ViewProjection[row*4+3] / Sun->Target.Height;
+     }
+     Sun->Draws = DrawsRecorded - Sun->FirstDraw;
++    // (c48) Accumulated casters record now, while the sun target is
++    // still current; instancing can never lose a shadow (per-group
++    // old-way fallback), so a flush failure here is not SunFailed.
++    Gpu->Set_Target(Sun->Target);
++    Sun_Instancing_Flush();
+     // Submission failure must reach the stencil fallback before the engine decides who owns shadows.
+     const bool submitted = Gpu->Flush();
+     SunActive = false;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+index 7cdaf13..80995aa 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp
+@@ -136,6 +136,16 @@ struct BenchState
+ 	double FlushMs[CAP];
+ 	double PresentMs[CAP];
+ 	double WaitMs[CAP];
++	// (c48) The record/replay/submit/fence CPU split, per frame.
++	double ReplayMs[CAP];
++	double SubmitMs[CAP];
++	double FenceWaitMs[CAP];
++	// (c48) Cumulative pipeline/program totals at the last frame fed;
++	// bench_emit prints their window deltas and re-bases EmitPipe*.
++	unsigned PipeBuilt = 0, PipeDistinct = 0, ProgCount = 0;
++	double PipeBuildMs = 0.0, PipeCompileMs = 0.0;
++	unsigned EmitPipeBuilt = 0, EmitProgCount = 0;
++	double EmitPipeBuildMs = 0.0, EmitPipeCompileMs = 0.0;
+ 	bool Warmup[CAP];	///< the frame was recorded while warmup was active (c46: excluded from governor windows, not from [bench])
+ 	unsigned int Head;
+ 	unsigned int SinceEmit;
+@@ -216,12 +226,21 @@ void bench_emit()
+ 	bench_stats(b.Frame, b.Head, count, fMean, f50, f95, f99);
+ 	bench_stats(b.Work, b.Head, count, wMean, w50, w95, w99);
+ 	fprintf(stderr, "[bench] frames=%u frame mean %.2f p50 %.2f p95 %.2f p99 %.2f | work mean %.2f p95 %.2f"
+-		" | draws %.0f draw %.2f flush %.2f present %.2f wait %.2f (total %llu)\n",
++		" | draws %.0f draw %.2f flush %.2f present %.2f wait %.2f (total %llu)"
++		" | record %.2f replay %.2f submit %.2f fencewait %.2f | pipe +%u prog +%u build %.1f compile %.1f\n",
+ 		count, fMean, f50, f95, f99, wMean, w95,
+ 		bench_mean(b.Draws, b.Head, count), bench_mean(b.DrawMs, b.Head, count),
+ 		bench_mean(b.FlushMs, b.Head, count), bench_mean(b.PresentMs, b.Head, count),
+-		bench_mean(b.WaitMs, b.Head, count), b.Total);
++		bench_mean(b.WaitMs, b.Head, count), b.Total,
++		bench_mean(b.DrawMs, b.Head, count), bench_mean(b.ReplayMs, b.Head, count),
++		bench_mean(b.SubmitMs, b.Head, count), bench_mean(b.FenceWaitMs, b.Head, count),
++		b.PipeBuilt - b.EmitPipeBuilt, b.ProgCount - b.EmitProgCount,
++		b.PipeBuildMs - b.EmitPipeBuildMs, b.PipeCompileMs - b.EmitPipeCompileMs);
+ 	fflush(stderr);
++	b.EmitPipeBuilt = b.PipeBuilt;
++	b.EmitProgCount = b.ProgCount;
++	b.EmitPipeBuildMs = b.PipeBuildMs;
++	b.EmitPipeCompileMs = b.PipeCompileMs;
+ 	b.SinceEmit = 0;
+ }
+ 
+@@ -327,6 +346,12 @@ void governor_tick(SdlGpuFrame *gpu)
+ 	governor.last_eval_total = b.Total;
+ 	const double budget = 1000.0 / (double)gpu->Refresh_Hz();
+ 	const int step = SdlQualityGovernor::Evaluate(governor.decision, frame_p95, work_p95, acquire_p95, budget);
++	// (c48) Every evaluation says so, not only the ones that move
++	// the step: a window the governor judged and left alone is
++	// evidence too (the step line below still marks the changes).
++	fprintf(stderr, "[governor] eval: step %d applied %d frame p95 %.2f work p95 %.2f acquire p95 %.2f budget %.2f tick %.2f\n",
++		step, governor.applied_step, frame_p95, work_p95, acquire_p95, budget, (double)TheBenchLogicTickMeanMS);
++	fflush(stderr);
+ 	if (step != governor.applied_step) {
+ 		governor.applied_step = step;
+ 		governor_apply(gpu, step, frame_p95, work_p95, acquire_p95, budget);
+@@ -356,7 +381,10 @@ void PosixDevice9::Timing_Frame_Start()
+ // play the governor never evaluated a single frame (device log 2026-12-03:
+ // 19,768 presents, zero [governor] lines).
+ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+-		double draw_ms, double flush_ms, double present_ms, double wait_ms)
++		double draw_ms, double flush_ms, double present_ms, double wait_ms,
++		double replay_ms, double submit_ms, double fencewait_ms,
++		unsigned pipe_built, unsigned pipe_distinct, double pipe_build_ms, double pipe_compile_ms,
++		unsigned prog_count)
+ {
+ 	BenchState &b = bench_state();
+ 	b.Frame[b.Head] = frame_ms;
+@@ -366,6 +394,14 @@ void bench_feed(SdlGpuFrame *gpu, double frame_ms, double work_ms, double draws,
+ 	b.FlushMs[b.Head] = flush_ms;
+ 	b.PresentMs[b.Head] = present_ms;
+ 	b.WaitMs[b.Head] = wait_ms;
++	b.ReplayMs[b.Head] = replay_ms;
++	b.SubmitMs[b.Head] = submit_ms;
++	b.FenceWaitMs[b.Head] = fencewait_ms;
++	b.PipeBuilt = pipe_built;
++	b.PipeDistinct = pipe_distinct;
++	b.PipeBuildMs = pipe_build_ms;
++	b.PipeCompileMs = pipe_compile_ms;
++	b.ProgCount = prog_count;
+ 	// (c46) Whether warmup was active for this frame: the governor's
+ 	// windows exclude warmup frames (their builds are not the scene's
+ 	// cost), while [bench] still counts them.
+@@ -428,8 +464,16 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
+ 	// a predecessor feeds it, measured or not.
+ 	if (state.LastPresent != 0) {
+ 		const double bench_frame_ms = (double)(now - state.LastPresent) / 1.0e6;
++		double replay_ms = 0.0, submit_ms = 0.0, fencewait_ms = 0.0;
++		Gpu->Take_Frame_Timing(replay_ms, submit_ms, fencewait_ms);
++		unsigned pipe_built = 0, pipe_distinct = 0, prog_count = 0, pipe_count = 0, pipe_tex = 0;
++		double pipe_build_ms = 0.0, pipe_compile_ms = 0.0;
++		Warmup_Pipeline_Stats(pipe_built, pipe_distinct, pipe_build_ms, pipe_compile_ms);
++		Warmup_Counts(prog_count, pipe_count, pipe_tex);
+ 		bench_feed(Gpu, bench_frame_ms, bench_frame_ms - acquire_ms - offscreen_ms,
+-			(double)draws, TimingDrawMs, flush_ms, present_ms, acquire_ms);
++			(double)draws, TimingDrawMs, flush_ms, present_ms, acquire_ms,
++			replay_ms, submit_ms, fencewait_ms,
++			pipe_built, pipe_distinct, pipe_build_ms, pipe_compile_ms, prog_count);
+ 	}
+ 	state.LastPresent = now;
+ 	TimingDrawMs = 0.0;
+@@ -447,8 +491,20 @@ void PosixDevice9::Timing_Present_Always(double present_ms, unsigned int draws)
+ 	const Uint64 now = SDL_GetTicksNS();
+ 	if (last_present != 0) {
+ 		const double frame_ms = (double)(now - last_present) / 1.0e6;
++		// (c48) The record/replay/submit/fence split and the
++		// pipeline/program totals feed the [bench] append; the
++		// record timer is always-on now, so draw_ms is real here.
++		double replay_ms = 0.0, submit_ms = 0.0, fencewait_ms = 0.0;
++		Gpu->Take_Frame_Timing(replay_ms, submit_ms, fencewait_ms);
++		unsigned pipe_built = 0, pipe_distinct = 0, prog_count = 0, pipe_count = 0, pipe_tex = 0;
++		double pipe_build_ms = 0.0, pipe_compile_ms = 0.0;
++		Warmup_Pipeline_Stats(pipe_built, pipe_distinct, pipe_build_ms, pipe_compile_ms);
++		Warmup_Counts(prog_count, pipe_count, pipe_tex);
+ 		bench_feed(Gpu, frame_ms, frame_ms - present_ms, (double)draws,
+-			0.0, 0.0, present_ms, present_ms);
++			TimingDrawMs, 0.0, present_ms, present_ms,
++			replay_ms, submit_ms, fencewait_ms,
++			pipe_built, pipe_distinct, pipe_build_ms, pipe_compile_ms, prog_count);
++		TimingDrawMs = 0.0;
+ 	}
+ 	last_present = now;
+ }
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+index 4173925..ae62d81 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp
+@@ -107,6 +107,13 @@ void PosixDevice9::Warmup_Discard_Frame()
+ 	// or the first gameplay window reports the warm-up's draws as its own.
+ 	TimingDrawsAtPresent = DrawsRecorded;
+ 	(void)Gpu->Take_Draw_Stats();
++	// (c48) The classification counters and the draw-ms accumulator
++	// moved with the warm draws too: zero them so the first [draws]
++	// and [bench] windows report gameplay only.
++	for (int c = 0; c < CAT_COUNT; ++c) { CatDraws[c] = 0; CatMs[c] = 0.0; }
++	CatPrims = CatShadowPrims = CatAlphaPrims = CatInstanced = CatSortable = CatRefused = 0;
++	SunInstGroups = SunInstInstances = SunInstFallbackDraws = SunInstRefused = 0;
++	TimingDrawMs = 0.0;
+ }
+ 
+ unsigned PosixDevice9::Warmup_Sweep_Textures(double budget_ms, double &spent_ms)
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+index df1393e..46f926d 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp
+@@ -2274,6 +2274,67 @@ bool Sdl_Drs_Opted_In()
+ 	return opted != 0;
+ }
+ 
++// (c48) Sun shadow-caster instancing is OFF unless opted in with
++// gx-shadowinst.flag: the grouping proof is host-complete except two
++// GPU-semantics points (float contraction in the storage-buffer
++// multiply, SV_InstanceID on the Mali driver) that one device
++// depth-diff settles.  Re-read at every capture so the A/B can
++// toggle between captures without a relaunch; logged on change.
++bool Sdl_Shadow_Instancing_Opted_In()
++{
++	static int last = -1;
++	int opted = 0;
++	const char *dir = getenv("ZH_USER_DATA_DIR");
++	if (dir != NULL && *dir != '\0') {
++		char path[1024];
++		const char *suffixes[2] = { "/gx-shadowinst.flag", "/../gx-shadowinst.flag" };
++		for (int i = 0; i < 2; ++i) {
++			snprintf(path, sizeof(path), "%s%s", dir, suffixes[i]);
++			if (FILE *f = fopen(path, "rb")) {
++				fclose(f);
++				opted = 1;
++				break;
++			}
++		}
++	}
++	if (opted != last) {
++		last = opted;
++		fprintf(stderr, "[shadowinst] %s (c48)\n",
++			opted ? "on (gx-shadowinst.flag): eligible sun casters instance" : "off: gx-shadowinst.flag enables");
++		fflush(stderr);
++	}
++	return opted != 0;
++}
++
++// (c48) Record-path caches: on unless gx-nodrawcache.flag is present.
++// Every cache hit is byte-identical to the uncached path (memcmp-
++// verified inputs, stored output bytes), so this is a pure A/B
++// switch, never a behaviour change.  Launch-time, like gx-nowarmup.
++bool Sdl_Draw_Cache_Enabled()
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		enabled = 1;
++		const char *dir = getenv("ZH_USER_DATA_DIR");
++		if (dir != NULL && *dir != '\0') {
++			char path[1024];
++			const char *suffixes[2] = { "/gx-nodrawcache.flag", "/../gx-nodrawcache.flag" };
++			for (int i = 0; i < 2; ++i) {
++				snprintf(path, sizeof(path), "%s%s", dir, suffixes[i]);
++				if (FILE *f = fopen(path, "rb")) {
++					fclose(f);
++					enabled = 0;
++					break;
++				}
++			}
++		}
++		fprintf(stderr, "[drawcache] %s (c48)\n",
++			enabled ? "on: constants/mirror/pipeline/replay caches active" : "off (gx-nodrawcache.flag)");
++		fflush(stderr);
++	}
++	return enabled != 0;
++}
++
+ static float s_governor_render_scale = -1.0f;
+ void Sdl_Set_Governor_Render_Scale(float scale)
+ {
+@@ -3375,7 +3436,9 @@ bool SdlGpuFrame::Submit_Batch_Segments()
+ 			ok = false;
+ 			return;
+ 		}
++		const Uint64 replay_start = SDL_GetTicksNS();
+ 		const bool recorded = Record_Batch_Range(commands, begin, end, !copy_done);
++		ReplayMsAccum += (double)(SDL_GetTicksNS() - replay_start) / 1.0e6;
+ 		copy_done = true;
+ 		TimingBucket = bucket;
+ 		const bool submitted = Submit(commands);
+@@ -3429,7 +3492,9 @@ bool SdlGpuFrame::Submit_Batch_Segments()
+ // flushes had no bound (a texture updated twice in one batch flushes, as does every restore after a reset).
+ bool SdlGpuFrame::Submit_Flush(SDL_GPUCommandBuffer * commands)
+ {
++	const Uint64 submit_start = SDL_GetTicksNS();
+ 	SDL_GPUFence * fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
++	SubmitMsAccum += (double)(SDL_GetTicksNS() - submit_start) / 1.0e6;
+ 	if (fence == NULL) {
+ 		return false;
+ 	}
+@@ -3455,7 +3520,9 @@ bool SdlGpuFrame::Submit_Flush(SDL_GPUCommandBuffer * commands)
+ 		// fence check already skips a step when the cap is hit.  The
+ 		// fence stays tracked; the poll above releases it once the
+ 		// GPU signals it.
++		const Uint64 wait_start = SDL_GetTicksNS();
+ 		SDL_WaitForGPUFences(GpuDevice, true, &FlushFences[0], 1);	// counted in Flush's own time (device flush)
++		FenceWaitMsAccum += (double)(SDL_GetTicksNS() - wait_start) / 1.0e6;
+ 		SDL_ReleaseGPUFence(GpuDevice, FlushFences[0]);
+ 		FlushFences.erase(FlushFences.begin());
+ 		++FlushWaits;
+@@ -3466,15 +3533,21 @@ bool SdlGpuFrame::Submit_Flush(SDL_GPUCommandBuffer * commands)
+ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
+ {
+ 	if (!SerializeSubmits) {
+-		return SDL_SubmitGPUCommandBuffer(commands);
++		const Uint64 submit_start = SDL_GetTicksNS();
++		const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
++		SubmitMsAccum += (double)(SDL_GetTicksNS() - submit_start) / 1.0e6;
++		return submitted;
+ 	}
++	const Uint64 submit_start = SDL_GetTicksNS();
+ 	SDL_GPUFence * fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
++	SubmitMsAccum += (double)(SDL_GetTicksNS() - submit_start) / 1.0e6;
+ 	if (fence == NULL) {
+ 		return false;
+ 	}
+ 	const Uint64 start = SDL_GetTicksNS();
+ 	const bool waited = SDL_WaitForGPUFences(GpuDevice, true, &fence, 1);
+ 	const double waited_ms = (double)(SDL_GetTicksNS() - start) / 1.0e6;
++	FenceWaitMsAccum += waited_ms;
+ 	FenceMs += waited_ms;
+ 	// The same wait, charged to the stage this submission carried (v1.30
+ 	// step 2): the four buckets partition FenceMs between them.
+@@ -3534,6 +3607,17 @@ SdlGpuFrame::DrawStats SdlGpuFrame::Take_Draw_Stats()
+ 	return out;
+ }
+ 
++// (c48) The replay/submit/fence CPU split for the [bench] append: the
++// accumulators are fed where the work happens (segment replay, the
++// submit calls, the fence waits) and drained once per present.
++void SdlGpuFrame::Take_Frame_Timing(double &replay_ms, double &submit_ms, double &fencewait_ms)
++{
++	replay_ms = ReplayMsAccum;
++	submit_ms = SubmitMsAccum;
++	fencewait_ms = FenceWaitMsAccum;
++	ReplayMsAccum = SubmitMsAccum = FenceWaitMsAccum = 0.0;
++}
++
+ void SdlGpuFrame::Take_Timing(double & flush_ms, double & fence_ms, unsigned int & flushes, double & acquire_ms,
+ 	double & offscreen_ms, unsigned int & not_visible, unsigned int & not_shown,
+ 	double & scene_ms, double & bloom_ms, double & composite_ms, double & present_ms)
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+index e3d90c0..99b2fec 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.h
+@@ -219,6 +219,9 @@ public:
+ 	/// Room for bytes going to a GPU copy, and the uploads that take them there in the copy pass.  A
+ 	/// buffer or full-chain level-0 upload cycles its target, so submitted draws keep what they read.
+ 	uint8_t * Upload_Space(uint32_t size, uint32_t & offset);
++	/// (c48) A fresh graphics-storage-read buffer holding bytes, uploaded in this batch's copy pass
++	/// and retired after the batch; NULL on refusal.  For the sun-instancing instance matrices.
++	SDL_GPUBuffer * New_Storage_Buffer(const void * bytes, uint32_t size);
+ 	uint64_t Pending_Upload_Bytes() const { return UploadBytes.size(); }
+ 	void Queue_Buffer_Upload(SDL_GPUBuffer * buffer, uint32_t upload_offset, uint32_t size);
+ 	void Queue_Texture_Upload(SDL_GPUTexture * texture, unsigned int level, unsigned int width, unsigned int height,
+@@ -290,9 +293,21 @@ public:
+ 	struct DrawStats {
+ 		uint64_t Draws = 0, IndexedDraws = 0, Instances = 0, Vertices = 0;
+ 		uint64_t PipelineBinds = 0, SamplerBinds = 0, UniformPushes = 0, ClearRects = 0;
++		// (c48) Replay-side split for the [draws] line: draws replayed
++		// into the sun shadow target, draws absorbed by replay merging,
++		// and post-chain draws.  Drained by the device's [draws] emit;
++		// the [prof] report reads Peek_Draw_Stats and deltas it itself.
++		uint64_t ShadowDraws = 0, MergedDraws = 0, PostDraws = 0;
+ 		unsigned Frames = 0;
+ 	};
+ 	DrawStats Take_Draw_Stats();
++	/// (c48) The accumulator without draining it: a snapshot reader
++	/// (the [prof] report) deltas successive peeks itself.
++	DrawStats Peek_Draw_Stats() const { return DrawStatsAccum; }
++	/// (c48) CPU milliseconds spent replaying batches, submitting
++	/// command buffers, and waiting on fences since the last call;
++	/// resets the three accumulators.  The [bench] append prints them.
++	void Take_Frame_Timing(double &replay_ms, double &submit_ms, double &fencewait_ms);
+ 	/// Every windowed Present so far made to a window that was not visible, and with no drawable.
+ 	unsigned int Presents_Not_Visible() const { return NotVisibleTotal; }
+ 	unsigned int Presents_Not_Shown() const { return NotShownTotal; }
+@@ -528,6 +543,7 @@ private:
+ 	unsigned int Flushes;
+ 	double AcquireMs;		///< waiting in SDL_WaitAndAcquireGPUSwapchainTexture: the display's pacing, not work
+ 	DrawStats DrawStatsAccum;	///< c8 census accumulator, drained by Take_Draw_Stats
++	double ReplayMsAccum = 0.0, SubmitMsAccum = 0.0, FenceWaitMsAccum = 0.0;	///< (c48) replay/submit/fence CPU since Take_Frame_Timing
+ 	unsigned int NotVisible;		///< Presents to a hidden, occluded or minimised window since the last Take_Timing
+ 	unsigned int NotVisibleTotal;	///< and since the frame was made
+ 	unsigned int NotShown;			///< Presents with no drawable since the last Take_Timing
+@@ -936,6 +952,15 @@ private:
+ 	std::vector<ArenaByte> UploadBytes;
+ 	std::vector<ArenaByte> ConstantBytes;
+ 	uint32_t LastConstants[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS], LastConstantsSize[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS];
++	// (c48) Constants interning: a direct-mapped table per (stage,
++	// slot) returning an existing arena offset only on a full
++	// memcmp-verified byte match, so recorded bytes are identical by
++	// construction -- and equal blocks share offsets, which is what
++	// the replay push dedupe and the draw merge test key on.  The
++	// hash samples head/middle/tail; collisions only miss.  Cleared
++	// with the arena in End_Batch.  Disabled by gx-nodrawcache.flag.
++	struct InternedBlock { uint32_t Hash = 0, Offset = 0, Size = 0; };
++	InternedBlock Interned[2][SdlRecordedDraw::MAXIMUM_UNIFORM_SLOTS][256];
+ 	std::vector<Upload> Uploads;
+ 	std::vector<SDL_GPUTexture *> DeadTextures;
+ 	std::vector<SDL_GPUBuffer *> DeadBuffers;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+index a850627..250a8c5 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp
+@@ -20,6 +20,7 @@
+ // as one copy pass and then the render passes.  See SdlGpuFrame.h.
+ 
+ #include "SdlGpuFrame.h"
++#include "dx11runtime.h"	// (c48) Sdl_Draw_Cache_Enabled
+ #include "sdl3shadercompile.h"
+ 
+ 
+@@ -80,6 +81,26 @@ uint8_t * SdlGpuFrame::Upload_Space(uint32_t size, uint32_t & offset)
+ 	return grow(UploadBytes, size, offset);
+ }
+ 
++// (c48) One storage buffer per sun-instancing flush: created, filled
++// through the batch's upload arena (the copy pass runs before the
++// render passes that read it), and retired with the batch, so its
++// lifetime covers exactly the draws recorded against it.
++SDL_GPUBuffer * SdlGpuFrame::New_Storage_Buffer(const void * bytes, uint32_t size)
++{
++	if (bytes == NULL || size == 0 || GpuDevice == NULL) return NULL;
++	SDL_GPUBufferCreateInfo info;
++	SDL_zero(info);
++	info.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
++	info.size = size;
++	SDL_GPUBuffer * buffer = SDL_CreateGPUBuffer(GpuDevice, &info);
++	if (buffer == NULL) return NULL;
++	uint32_t offset = 0;
++	memcpy(Upload_Space(size, offset), bytes, size);
++	Queue_Buffer_Upload(buffer, offset, size);
++	Release_After_Batch(NULL, buffer);
++	return buffer;
++}
++
+ void SdlGpuFrame::Queue_Buffer_Upload(SDL_GPUBuffer * buffer, uint32_t upload_offset, uint32_t size)
+ {
+ 	Upload upload;
+@@ -116,10 +137,35 @@ uint32_t SdlGpuFrame::Constants(unsigned int stage, const void * bytes, uint32_t
+ 	if (LastConstantsSize[stage][slot] == size && memcmp(&ConstantBytes[LastConstants[stage][slot]], bytes, size) == 0) {
+ 		return LastConstants[stage][slot];
+ 	}
++	// (c48) Interning: identical bytes already in the arena (from a
++	// non-consecutive draw) reuse their offset.  The sampled hash
++	// only picks the slot; the memcmp decides, so a hit is
++	// byte-identical by construction.
++	InternedBlock *interned = NULL;
++	if (Sdl_Draw_Cache_Enabled()) {
++		const uint8_t *b = (const uint8_t *)bytes;
++		uint32_t hash = 2166136261u ^ size;
++		const uint32_t samples[3] = { 0, size / 2, size > 64 ? size - 64 : 0 };
++		for (int s = 0; s < 3; ++s) {
++			const uint32_t at = samples[s];
++			const uint32_t span = size - at < 64 ? size - at : 64;
++			for (uint32_t i = 0; i < span; ++i) hash = (hash ^ b[at + i]) * 16777619u;
++		}
++		interned = &Interned[stage][slot][hash & 255];
++		if (interned->Size == size && interned->Hash == hash
++			&& memcmp(&ConstantBytes[interned->Offset], bytes, size) == 0) {
++			LastConstants[stage][slot] = interned->Offset;
++			LastConstantsSize[stage][slot] = size;
++			return interned->Offset;
++		}
++		interned->Hash = hash;
++		interned->Size = size;
++	}
+ 	uint32_t offset = 0;
+ 	memcpy(grow(ConstantBytes, size, offset), bytes, size);
+ 	LastConstants[stage][slot] = offset;
+ 	LastConstantsSize[stage][slot] = size;
++	if (interned != NULL) interned->Offset = offset;
+ 	return offset;
+ }
+ 
+@@ -342,6 +388,7 @@ void SdlGpuFrame::End_Batch()
+ 	UploadBytes.clear();
+ 	ConstantBytes.clear();
+ 	memset(LastConstants,0,sizeof(LastConstants));memset(LastConstantsSize,0,sizeof(LastConstantsSize));
++	memset(Interned,0,sizeof(Interned));	// (c48) offsets die with the arena
+ 	Uploads.clear();
+ 	// The batch that could use these has been submitted: SDL keeps each until the GPU is done with it.
+ 	for (size_t i = 0; i < DeadTextures.size(); ++i) SDL_ReleaseGPUTexture(GpuDevice, DeadTextures[i]);
+@@ -571,6 +618,16 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 	uint32_t pushed_vertex = 0xFFFFFFFFu, pushed_water_vertex = 0xFFFFFFFFu, pushed_pixel = 0xFFFFFFFFu;
+ 	uint32_t pushed_water_pixel[SdlRecordedDraw::WATER_PIXEL_BLOCKS];
+ 	memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
++	// (c48) Push dedupe by offset AND size: Constants() interning
++	// gives byte-identical blocks the same offset within the batch,
++	// so offset equality now covers content equality.  The size
++	// check keeps a same-offset different-size block (impossible
++	// from Constants, cheap to exclude) pushing.
++	uint32_t pushed_vertex_size = 0, pushed_water_vertex_size = 0, pushed_pixel_size = 0;
++	uint32_t pushed_water_pixel_size[SdlRecordedDraw::WATER_PIXEL_BLOCKS] = {};
++	auto block_pushed = [&](uint32_t offset, uint32_t size, uint32_t pushed_offset, uint32_t pushed_size) {
++		return size != 0 && pushed_size == size && offset == pushed_offset;
++	};
+ 
+ 	// (1.31.3) Replay order: submission order, except that maximal runs of
+ 	// order-independent (SortableOpaque) draws on one target are stable-
+@@ -712,6 +769,8 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			last = NULL;
+ 			pushed_vertex = pushed_water_vertex = pushed_pixel = 0xFFFFFFFFu;
+ 			memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
++			pushed_vertex_size = pushed_water_vertex_size = pushed_pixel_size = 0;
++			memset(pushed_water_pixel_size,0,sizeof(pushed_water_pixel_size));
+ 			continue;
+ 		}
+ 		const SdlRecordedDraw & draw = Draws[Commands[i].Draw];
+@@ -774,22 +833,22 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 			SDL_BindGPUVertexSamplers(pass, 0, bindings, draw.VertexSamplerCount);
+ 			++DrawStatsAccum.SamplerBinds;
+ 		}
+-		if (draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
++		if (draw.VertexConstantsSize != 0 && !block_pushed(draw.VertexConstants, draw.VertexConstantsSize, pushed_vertex, pushed_vertex_size)) {
+ 			SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize); ++DrawStatsAccum.UniformPushes;
+-			pushed_vertex = draw.VertexConstants;
++			pushed_vertex = draw.VertexConstants; pushed_vertex_size = draw.VertexConstantsSize;
+ 		}
+-		if (draw.VertexWaterConstantsSize != 0 && draw.VertexWaterConstants != pushed_water_vertex) {
++		if (draw.VertexWaterConstantsSize != 0 && !block_pushed(draw.VertexWaterConstants, draw.VertexWaterConstantsSize, pushed_water_vertex, pushed_water_vertex_size)) {
+ 			SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexWaterConstants], draw.VertexWaterConstantsSize); ++DrawStatsAccum.UniformPushes;
+-			pushed_water_vertex = draw.VertexWaterConstants;
++			pushed_water_vertex = draw.VertexWaterConstants; pushed_water_vertex_size = draw.VertexWaterConstantsSize;
+ 		}
+-		if (draw.PixelConstantsSize != 0 && draw.PixelConstants != pushed_pixel) {
++		if (draw.PixelConstantsSize != 0 && !block_pushed(draw.PixelConstants, draw.PixelConstantsSize, pushed_pixel, pushed_pixel_size)) {
+ 			SDL_PushGPUFragmentUniformData(commands, 0, &ConstantBytes[draw.PixelConstants], draw.PixelConstantsSize); ++DrawStatsAccum.UniformPushes;
+-			pushed_pixel = draw.PixelConstants;
++			pushed_pixel = draw.PixelConstants; pushed_pixel_size = draw.PixelConstantsSize;
+ 		}
+ 		for(unsigned block=0;block<SdlRecordedDraw::WATER_PIXEL_BLOCKS;++block) {
+-			if(draw.PixelWaterConstantsSize[block]!=0 && draw.PixelWaterConstants[block]!=pushed_water_pixel[block]) {
++			if(draw.PixelWaterConstantsSize[block]!=0 && !block_pushed(draw.PixelWaterConstants[block], draw.PixelWaterConstantsSize[block], pushed_water_pixel[block], pushed_water_pixel_size[block])) {
+ 				SDL_PushGPUFragmentUniformData(commands,block+1,&ConstantBytes[draw.PixelWaterConstants[block]],draw.PixelWaterConstantsSize[block]); ++DrawStatsAccum.UniformPushes;
+-				pushed_water_pixel[block]=draw.PixelWaterConstants[block];
++				pushed_water_pixel[block]=draw.PixelWaterConstants[block]; pushed_water_pixel_size[block]=draw.PixelWaterConstantsSize[block];
+ 			}
+ 		}
+ 		// (1.31.3) Merge following draws that are state-identical and
+@@ -797,7 +856,11 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 		// chunks and repeated models sit adjacent with the same constants
+ 		// block, so one draw call covers them all.
+ 		uint32_t merged_count = draw.Count;
+-		if (sort_enabled && draw.SortableOpaque) {
++		uint32_t merged_absorbed = 0;	// (c48) draws this one absorbed by merging
++		// (c48) Instanced draws never merge: merged_count contiguity is
++		// a single-instance notion, and an instanced draw's instances
++		// already cover its group.
++		if (sort_enabled && draw.SortableOpaque && draw.InstanceCount <= 1) {
+ 			while (pos + 1 < order.size()) {
+ 				const Command &next_cmd = Commands[order[pos + 1]];
+ 				if (!next_cmd.IsDraw || next_cmd.Target != command->Target)
+@@ -826,18 +889,32 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
+ 					|| next.First != draw.First + merged_count)
+ 					break;
+ 				merged_count += next.Count;
++				++merged_absorbed;
+ 				++pos;
+ 			}
+ 		}
+ 		{
+-			const uint64_t instances = draw.IndexSize != 0 ? 1 : (draw.InstanceCount ? draw.InstanceCount : 1);
++			// (c48) Indexed draws instance too now (sun casters); the
++			// instance base rides the b1 uniform, so firstInstance
++			// stays 0 below.
++			const uint64_t instances = draw.InstanceCount ? draw.InstanceCount : 1;
+ 			++DrawStatsAccum.Draws;
+ 			if (draw.IndexSize != 0) ++DrawStatsAccum.IndexedDraws;
+ 			DrawStatsAccum.Instances += instances;
+ 			DrawStatsAccum.Vertices += (uint64_t)merged_count * instances;
++			// (c48) The replay-side split for the [draws] line: merged
++			// absorbs, shadow-target draws, and post-chain draws.
++			DrawStatsAccum.MergedDraws += merged_absorbed;
++			if (SunShadowTexture != NULL && Targets[pass_target].Depth == SunShadowTexture)
++				++DrawStatsAccum.ShadowDraws;
++			if (command->IsPostComposite || command->IsPostBloomPass || command->IsPostChainPass
++				|| command->IsPostOccludePass || command->IsPostHazePass || command->IsPostAoLightPass
++				|| command->IsPostSkyPass || command->IsPostWorldAoPass || command->IsPostFadePass
++				|| command->IsPostHeatSplatPass || command->IsPostHeatPass || command->IsPostWarpPass)
++				++DrawStatsAccum.PostDraws;
+ 		}
+ 		if (draw.IndexSize != 0) {
+-			SDL_DrawGPUIndexedPrimitives(pass, merged_count, 1, draw.First, draw.BaseVertex, 0);
++			SDL_DrawGPUIndexedPrimitives(pass, merged_count, draw.InstanceCount ? draw.InstanceCount : 1, draw.First, draw.BaseVertex, 0);
+ 		}
+ 		else {
+ 			SDL_DrawGPUPrimitives(pass, merged_count, draw.InstanceCount ? draw.InstanceCount : 1, draw.First, 0);
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+index 6fd1e10..3143501 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp
+@@ -19,6 +19,7 @@
+ // Pipelines and samplers on SDL3 GPU (decision 7, phase A3c).  See SdlPipelineCache.h.
+ 
+ #include "SdlPipelineCache.h"
++#include "dx11runtime.h"	// (c48) Sdl_Draw_Cache_Enabled
+ #include "SdlSunShadowDebug.h"
+ #include "SdlCreationLog.h"
+ #include "SdlWarmupBudget.h"
+@@ -299,12 +300,22 @@ bool SdlPipelineKeyEqual::operator()(const SdlPipelineKey &left, const SdlPipeli
+ 
+ SdlPipelineCache::SdlPipelineCache(SDL_GPUDevice *device) :
+ 	Device(device),
+-	LastPipeline(NULL),
+ 	Built(0),
+ 	BuildMilliseconds(0.0),
+ 	DeferredBuild(false)
+ {
+-	memset(&LastKey, 0, sizeof(LastKey));
++	RecentCapacity = Sdl_Draw_Cache_Enabled() ? 4 : 1;
++}
++
++void SdlPipelineCache::Remember(const SdlPipelineKey &key, SDL_GPUGraphicsPipeline *pipeline)
++{
++	if (RecentSize < RecentCapacity) {
++		LastRecent = RecentSize++;
++	} else {
++		LastRecent = (LastRecent + 1) % RecentCapacity;
++	}
++	Recent[LastRecent].Key = key;
++	Recent[LastRecent].Pipeline = pipeline;
+ }
+ 
+ SdlPipelineCache::~SdlPipelineCache()
+@@ -321,13 +332,18 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
+ 	// (c46) Names this call only: a cached refusal from an earlier call
+ 	// must never read as a deferral of this one.
+ 	DeferredBuild = false;
+-	if (LastPipeline != NULL && memcmp(&key, &LastKey, sizeof(key)) == 0) {
+-		return LastPipeline;
++	if (RecentSize && memcmp(&key, &Recent[LastRecent].Key, sizeof(key)) == 0) {
++		return Recent[LastRecent].Pipeline;
++	}
++	for (unsigned int i = 0; i < RecentSize; ++i) {
++		if (i != LastRecent && memcmp(&key, &Recent[i].Key, sizeof(key)) == 0) {
++			LastRecent = i;
++			return Recent[i].Pipeline;
++		}
+ 	}
+ 	auto existing = Pipelines.find(key);
+ 	if (existing != Pipelines.end()) {
+-		LastKey = key;
+-		LastPipeline = existing->second;
++		Remember(key, existing->second);
+ 		return existing->second;
+ 	}
+ 
+@@ -451,8 +467,7 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
+ 		++Built;
+ 	}
+ 	Pipelines[key] = pipeline;
+-	LastKey = key;
+-	LastPipeline = pipeline;
++	Remember(key, pipeline);
+ 	return pipeline;
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+index 9830c62..befd017 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.h
+@@ -125,8 +125,15 @@ public:
+ private:
+ 	SDL_GPUDevice *Device;
+ 	std::unordered_map<SdlPipelineKey, SDL_GPUGraphicsPipeline *, SdlPipelineKeyHash, SdlPipelineKeyEqual> Pipelines;
+-	SdlPipelineKey LastKey;
+-	SDL_GPUGraphicsPipeline *LastPipeline;
++	// (c48) The last few keys by memcmp, as the sampler cache rings
++	// its states: draws alternate between a handful of pipelines
++	// (unit, shadow, receiver), and the 1-entry memo missed every
++	// alternation.  Capacity 1 with gx-nodrawcache.flag = the old
++	// memo exactly.  A NULL entry is a cached refusal.
++	struct RecentPipeline { SdlPipelineKey Key; SDL_GPUGraphicsPipeline *Pipeline; };
++	RecentPipeline Recent[4];
++	unsigned int RecentSize = 0, LastRecent = 0, RecentCapacity = 1;
++	void Remember(const SdlPipelineKey &key, SDL_GPUGraphicsPipeline *pipeline);
+ 	unsigned int Built;
+ 	double BuildMilliseconds;	///< (c46) milliseconds spent creating pipelines
+ 	bool DeferredBuild;		///< (c46) the most recent Pipeline() call deferred its build
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+index 747817d..0acbcf1 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp
+@@ -96,7 +96,22 @@ struct SdlPostProcess::Impl
+         std::fprintf(stderr, "[prof] post draws %u frames %u cpu-submit total %.2f ms (30 s window)\n",
+             ProfDraws, ProfFrames, total);
+         if (Owner) {
+-            const SdlGpuFrame::DrawStats ds = Owner->Take_Draw_Stats();
++            // (c48) The [draws] emit owns the drain now; [prof] peeks
++            // and deltas its own last snapshot (a drain by the emit
++            // between peeks reads as a reset: the delta is the peek).
++            static SdlGpuFrame::DrawStats ProfLastStats;
++            const SdlGpuFrame::DrawStats peek = Owner->Peek_Draw_Stats();
++            SdlGpuFrame::DrawStats ds;
++            ds.Draws = peek.Draws >= ProfLastStats.Draws ? peek.Draws - ProfLastStats.Draws : peek.Draws;
++            ds.IndexedDraws = peek.IndexedDraws >= ProfLastStats.IndexedDraws ? peek.IndexedDraws - ProfLastStats.IndexedDraws : peek.IndexedDraws;
++            ds.Instances = peek.Instances >= ProfLastStats.Instances ? peek.Instances - ProfLastStats.Instances : peek.Instances;
++            ds.Vertices = peek.Vertices >= ProfLastStats.Vertices ? peek.Vertices - ProfLastStats.Vertices : peek.Vertices;
++            ds.PipelineBinds = peek.PipelineBinds >= ProfLastStats.PipelineBinds ? peek.PipelineBinds - ProfLastStats.PipelineBinds : peek.PipelineBinds;
++            ds.SamplerBinds = peek.SamplerBinds >= ProfLastStats.SamplerBinds ? peek.SamplerBinds - ProfLastStats.SamplerBinds : peek.SamplerBinds;
++            ds.UniformPushes = peek.UniformPushes >= ProfLastStats.UniformPushes ? peek.UniformPushes - ProfLastStats.UniformPushes : peek.UniformPushes;
++            ds.ClearRects = peek.ClearRects >= ProfLastStats.ClearRects ? peek.ClearRects - ProfLastStats.ClearRects : peek.ClearRects;
++            ds.Frames = peek.Frames >= ProfLastStats.Frames ? peek.Frames - ProfLastStats.Frames : peek.Frames;
++            ProfLastStats = peek;
+             if (ds.Frames) {
+                 const double f = (double)ds.Frames;
+                 std::fprintf(stderr, "[prof] scene draws/frame %.1f indexed %.1f instances %.1f vertices %.0f pipeline-binds %.1f sampler-binds %.1f uniform-pushes %.1f clear-rects %.1f (frames %u)\n",
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
+index a4be1ce..260546e 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp
+@@ -22,6 +22,8 @@
+ #include "SdlCreationLog.h"
+ #include "SdlWarmupBudget.h"
+ #include "sdl3shadercompile.h"
++#include "sdl3storage.h"
++#include "SunInstancing.h"
+ #include "engineshader.h"
+ #include "ffshader.h"
+ #include "ffvertex.h"
+@@ -225,6 +227,7 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
+ 			deferred.Deferred = true;
+ 			deferred.SamplerSlots = 0;
+ 			deferred.UniformBuffers = 0;
++			deferred.StorageBuffers = 0;
+ 			deferred.Uses = 0;
+ 			Sdl_Warmup_Note_Deferred();
+ 			return deferred;
+@@ -236,6 +239,7 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
+ 	program.Deferred = false;
+ 	program.SamplerSlots = 0;
+ 	program.UniformBuffers = 0;
++	program.StorageBuffers = 0;
+ 	program.Uses = 1;
+ 	if (!generated) {
+ 		program.Refusal = "the generator refuses the description";
+@@ -312,6 +316,112 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
+ 	return program;
+ }
+ 
++// (c48) Make's storage-buffer sibling for the sun-instancing vertex
++// program: same deferral and disk-cache discipline, but creation goes
++// through the storage reflection path, and the reflected layout must
++// be exactly the instancing contract (one read-only buffer, no
++// sampled textures, the two uniform blocks b0+b1) or the program
++// refuses and casters record the old way.
++const SdlProgram &SdlProgramCache::Make_Storage(std::map<std::string, SdlProgram> &cache, const std::string &key,
++	bool generated, const std::string &hlsl)
++{
++	std::vector<unsigned char> disk_spirv;
++	std::string disk_path;
++	bool from_disk = false;
++	if (generated) {
++		disk_path = Disk_Cache_Path(true, hlsl);
++		from_disk = Disk_Cache_Load(disk_path, disk_spirv);
++		if (!from_disk && !Sdl_Warmup_Try_Build()) {
++			static SdlProgram deferred;
++			deferred.Shader = NULL;
++			deferred.Key = key;
++			deferred.Refusal = "warmup deferred: the frame's one build is spent";
++			deferred.Deferred = true;
++			deferred.SamplerSlots = 0;
++			deferred.UniformBuffers = 0;
++			deferred.StorageBuffers = 0;
++			deferred.Uses = 0;
++			Sdl_Warmup_Note_Deferred();
++			return deferred;
++		}
++	}
++	SdlProgram &program = cache[key];
++	program.Shader = NULL;
++	program.Key = key;
++	program.Deferred = false;
++	program.SamplerSlots = 0;
++	program.UniformBuffers = 0;
++	program.StorageBuffers = 0;
++	program.Uses = 1;
++	if (!generated) {
++		program.Refusal = "the generator or the instancing transform refuses the description";
++	}
++	else {
++		const Uint64 start = SDL_GetTicksNS();
++		std::vector<unsigned char> spirv = disk_spirv;
++		std::string log;
++		Dump_Program(key, true, hlsl);
++		bool have_spirv = from_disk;
++		if (!have_spirv) {
++			have_spirv = SDL3_Compile_HLSL_To_SPIRV(hlsl, true, spirv, log);
++			if (!have_spirv) program.Refusal = "glslang: " + log;
++		}
++		if (have_spirv) {
++			SDL3_StorageLayout layout;
++			program.Shader = SDL3_Create_Storage_Graphics_Shader(Device, spirv, SDL3_ShaderStage::Vertex, layout, log);
++			if (program.Shader != NULL
++				&& (layout.ReadOnlyBuffers != 1 || layout.ReadWriteBuffers != 0
++					|| layout.SampledTextures != 0 || layout.UniformBuffers != 2)) {
++				SDL_ReleaseGPUShader(Device, program.Shader);
++				program.Shader = NULL;
++				log = "storage layout is not the sun-instancing contract";
++			}
++			if (program.Shader == NULL && from_disk) {
++				remove(disk_path.c_str());
++				std::string retry_log;
++				spirv.clear();
++				if (SDL3_Compile_HLSL_To_SPIRV(hlsl, true, spirv, retry_log)) {
++					SDL3_StorageLayout retry_layout;
++					program.Shader = SDL3_Create_Storage_Graphics_Shader(Device, spirv, SDL3_ShaderStage::Vertex, retry_layout, retry_log);
++					if (program.Shader != NULL
++						&& (retry_layout.ReadOnlyBuffers != 1 || retry_layout.ReadWriteBuffers != 0
++							|| retry_layout.SampledTextures != 0 || retry_layout.UniformBuffers != 2)) {
++						SDL_ReleaseGPUShader(Device, program.Shader);
++						program.Shader = NULL;
++						retry_log = "storage layout is not the sun-instancing contract";
++					}
++					if (program.Shader != NULL) {
++						layout = retry_layout;
++						Disk_Cache_Store(disk_path, spirv);
++					}
++				}
++				log = retry_log;
++			}
++			if (program.Shader == NULL) {
++				program.Refusal = "the device: " + log;
++			}
++			else {
++				program.SamplerSlots = layout.SampledTextures;
++				program.StorageBuffers = layout.ReadOnlyBuffers;
++				program.UniformBuffers = layout.UniformBuffers;
++				if (!from_disk) Disk_Cache_Store(disk_path, spirv);
++			}
++		}
++		CompileMilliseconds += (double)(SDL_GetTicksNS() - start) / 1.0e6;
++		if (Sdl_Creation_Log_Asked()) {
++			Sdl_Creation_Log("vprogram", (double)start / 1.0e6,
++				(double)(SDL_GetTicksNS() - start) / 1.0e6, key.substr(0, 90).c_str());
++		}
++	}
++	if (program.Shader == NULL) {
++		++Refused;
++		fprintf(stderr, "SdlProgramCache: vertex program %s refused: %s\n", key.c_str(), program.Refusal.c_str());
++		return program;
++	}
++	++Built;
++	return program;
++}
++
+ // ZH_GPU_DUMP_PROGRAMS=<folder>: every program as the generator wrote it (N-v.hlsl, N-p.hlsl), with
+ // programs.txt naming each N's key.  For reading what a backend refuses; off unless asked for.
+ void SdlProgramCache::Dump_Program(const std::string &key, bool vertex_stage, const std::string &hlsl)
+@@ -579,6 +689,33 @@ const SdlProgram &SdlProgramCache::Sun_Pixel_Program(const CombinerDescription &
+     return made;
+ }
+ 
++// (c48) The instanced sun-caster vertex program: the description's
++// generated program, retargeted first (the retarget's colour swap
++// needs the plain entry signature), then rewritten so the WVP comes
++// from the instance storage buffer (SunInstancing.h).  Any refusal
++// leaves casters recording the old way.
++const SdlProgram &SdlProgramCache::Sun_Instanced_Vertex_Program(const VertexPipelineDescription &description)
++{
++	if (SdlProgram *found = SunInstancedVertexByBytes.Find(&description, sizeof(description))) {
++		++found->Uses;
++		return *found;
++	}
++	const std::string key = "sun-inst:" + VertexShader_Key(description);
++	std::map<std::string, SdlProgram>::iterator existing = VertexPrograms.find(key);
++	if (existing != VertexPrograms.end()) {
++		++existing->second.Uses;
++		SunInstancedVertexByBytes.Add(&description, sizeof(description), &existing->second);
++		return existing->second;
++	}
++	std::string hlsl;
++	const bool generated = VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
++		&& SDL3_Shader_Retarget(hlsl, true) && Sun_Instanced_Transform_HLSL(hlsl);
++	const SdlProgram &made = Make_Storage(VertexPrograms, key, generated, hlsl);
++	if (!made.Deferred)
++		SunInstancedVertexByBytes.Add(&description, sizeof(description), &VertexPrograms[key]);
++	return made;
++}
++
+ // Only an explicit authored-track draw tag may select this optional variant.
+ const SdlProgram &SdlProgramCache::Shore_Pixel_Program(const CombinerDescription &description)
+ {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
+index 725f424..3c35b1b 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.h
+@@ -57,6 +57,7 @@ struct SdlProgram
+ 	bool Deferred;					///< (c46) warm-up deferred: the frame's one build was spent, retry next frame
+ 	unsigned int SamplerSlots;			///< texture-sampler pairs to bind, 0 .. SamplerSlots - 1
+ 	unsigned int UniformBuffers;
++	unsigned int StorageBuffers;		///< (c48) read-only storage buffers (sun instancing); 0 for ordinary programs
+ 	std::vector<int> SlotTexture;		///< per slot: which stage's texture
+ 	std::vector<int> SlotSampler;		///< per slot: which stage's sampler state
+ 	unsigned int Uses;
+@@ -75,6 +76,10 @@ public:
+ 	const SdlProgram &Water_Vertex_Program(const VertexPipelineDescription &description, bool waveHeading = false);
+ 	const SdlProgram &Pixel_Program(const CombinerDescription &description);
+ 	const SdlProgram &Sun_Pixel_Program(const CombinerDescription &description, int engine);
++	/// (c48) The instanced sun-caster vertex program for the description: the generated program with
++	/// its WVP read from a storage buffer by instance id (SunInstancing.h).  A refusal (null Shader)
++	/// means the caller records casters the old way; never an error.
++	const SdlProgram &Sun_Instanced_Vertex_Program(const VertexPipelineDescription &description);
+ 	const SdlProgram &Shore_Pixel_Program(const CombinerDescription &description);
+ 	/// One of the engine's own programs (A3e), from D3's transcription (engineshader.cpp), keyed as the
+ 	/// Direct3D 11 backend keys it: the name, and for a pixel program the alpha test and fog written into
+@@ -92,6 +97,11 @@ private:
+ 	void Dump_Program(const std::string &key, bool vertex_stage, const std::string &hlsl);
+ 	const SdlProgram &Make(std::map<std::string, SdlProgram> &cache, const std::string &key, bool generated,
+ 		const std::string &hlsl, bool vertex_stage);
++	/// (c48) Make's storage-buffer sibling: same deferral and disk cache, but the shader is created
++	/// through SDL3_Create_Storage_Graphics_Shader and must reflect exactly one read-only buffer and
++	/// no sampled textures (the sun-instancing layout), or it refuses.
++	const SdlProgram &Make_Storage(std::map<std::string, SdlProgram> &cache, const std::string &key, bool generated,
++		const std::string &hlsl);
+ 
+ 	/// The programs by the bytes of the description that asked for them (PERF1: D3's key strings are made
+ 	/// with snprintf, and making both for every draw was a fifth of the main thread).  Descriptions are
+@@ -111,7 +121,7 @@ private:
+ 		size_t Entries = 0;
+ 	};
+ 	ByBytes VertexByBytes, PixelByBytes, EngineVertexByBytes, EnginePixelByBytes, SunPixelByBytes, WaterVertexByBytes,
+-		ShorePixelByBytes;
++		ShorePixelByBytes, SunInstancedVertexByBytes;
+ 
+ 	SDL_GPUDevice *Device;
+ 	std::map<std::string, SdlProgram> VertexPrograms;
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+index e806b97..612d6ea 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp
+@@ -19,6 +19,7 @@
+ // GPU copies of A2's textures and buffers (decision 7, phase A3c).  See SdlResourceMirror.h.
+ 
+ #include "SdlResourceMirror.h"
++#include "dx11runtime.h"	// (c48) Sdl_Draw_Cache_Enabled
+ #include "SdlCreationLog.h"
+ #include "PosixPixelCodec.h"
+ #include "PosixResources9.h"
+@@ -174,6 +175,7 @@ SdlResourceMirrors::SdlResourceMirrors(SdlGpuFrame * frame) :
+ 	TexturesUploaded(0),
+ 	BuffersUploaded(0)
+ {
++	RingCapacity = Sdl_Draw_Cache_Enabled() ? 8 : 1;
+ 	LiveMirrors = this;
+ 	posixResourceDestroyed = &SdlResourceMirrors::Destroyed;
+ }
+@@ -211,9 +213,15 @@ void SdlResourceMirrors::Destroyed(const void * resource)
+ 		return;
+ 	}
+ 	std::lock_guard<std::mutex> guard(mirrors->Lock);
+-	if (mirrors->MemoBase == resource) {
+-		mirrors->MemoBase = NULL;
+-		mirrors->MemoTexture = NULL;
++	for (unsigned int i = 0; i < 8; ++i) {
++		if (mirrors->TextureRing[i].Base == resource) {
++			mirrors->TextureRing[i].Base = NULL;
++			mirrors->TextureRing[i].Texture = NULL;
++		}
++		if (mirrors->BufferRing[i].Owner == resource) {
++			mirrors->BufferRing[i].Owner = NULL;
++			mirrors->BufferRing[i].Buffer = NULL;
++		}
+ 	}
+ 	std::unordered_map<const void *, Copy>::iterator it = mirrors->Copies.find(resource);
+ 	if (it != mirrors->Copies.end()) {
+@@ -263,20 +271,25 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 	bool created = false;
+ 	std::lock_guard<std::mutex> guard(Lock);
+ 	Log_Lock_Wait(started, "texture");
+-	// (1.31.3) Memo hit: same texture, same level-version sum -- the copy
+-	// is current and no upload is owed.  UsedBatch still advances, as the
+-	// full path does, so batch-lifetime bookkeeping is unchanged.
+-	if (MemoBase == (const void *)texture && MemoTexture != NULL && MemoLevels == levels) {
++	// (1.31.3, ring widened c48) Memo hit: same texture, same
++	// level-version sum -- the copy is current and no upload is
++	// owed.  UsedBatch still advances, as the full path does, so
++	// batch-lifetime bookkeeping is unchanged.
++	for (unsigned int ring = 0; ring < RingCapacity; ++ring) {
++		const TextureMemo &memo_entry = TextureRing[ring];
++		if (memo_entry.Base != (const void *)texture || memo_entry.Texture == NULL || memo_entry.Levels != levels)
++			continue;
+ 		uint64_t version_sum = 0;
+ 		for (unsigned int level = 0; level < levels; ++level)
+ 			version_sum += texture->level(level).version();
+-		if (version_sum == MemoVersionSum) {
++		if (version_sum == memo_entry.VersionSum) {
+ 			std::unordered_map<const void *, Copy>::iterator memo = Copies.find(texture);
+-			if (memo != Copies.end() && memo->second.Texture == MemoTexture) {
++			if (memo != Copies.end() && memo->second.Texture == memo_entry.Texture) {
+ 				memo->second.UsedBatch = Frame->Batch();
+-				return MemoTexture;
++				return memo_entry.Texture;
+ 			}
+ 		}
++		break;	// one entry per texture at most: a version miss falls through
+ 	}
+ 	std::unordered_map<const void *, Copy>::iterator found = Copies.find(texture);
+ 	if (found == Copies.end()) {
+@@ -384,10 +397,12 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
+ 		uint64_t version_sum = 0;
+ 		for (unsigned int level = 0; level < levels; ++level)
+ 			version_sum += texture->level(level).version();
+-		MemoBase = (const void *)texture;
+-		MemoTexture = copy.Texture;
+-		MemoVersionSum = version_sum;
+-		MemoLevels = levels;
++		TextureMemo &entry = TextureRing[TextureRingNext];
++		entry.Base = (const void *)texture;
++		entry.Texture = copy.Texture;
++		entry.VersionSum = version_sum;
++		entry.Levels = levels;
++		TextureRingNext = (TextureRingNext + 1) % RingCapacity;
+ 	}
+ 	if (Sdl_Creation_Log_Asked() && Sdl_Now_Ms() - started > 5.0) {
+ 		char detail[96];
+@@ -447,6 +462,22 @@ SDL_GPUBuffer * SdlResourceMirrors::Buffer(const void * owner, const PosixBuffer
+ 	const double started = Sdl_Creation_Log_Asked() ? Sdl_Now_Ms() : 0.0;
+ 	std::lock_guard<std::mutex> guard(Lock);
+ 	Log_Lock_Wait(started, "buffer");
++	// (c48) Ring hit: same owner, same storage version and size, and
++	// the copy still mapping to the same GPU buffer at that version
++	// -- the full path below would do exactly UsedBatch + return.
++	for (unsigned int ring = 0; ring < RingCapacity; ++ring) {
++		const BufferMemo &memo_entry = BufferRing[ring];
++		if (memo_entry.Owner != owner || memo_entry.Buffer == NULL
++			|| memo_entry.Version != storage.version() || memo_entry.Size != size)
++			continue;
++		std::unordered_map<const void *, Copy>::iterator memo = Copies.find(owner);
++		if (memo != Copies.end() && memo->second.Buffer == memo_entry.Buffer
++			&& memo->second.Versions.size() == 1 && memo->second.Versions[0] == storage.version()) {
++			memo->second.UsedBatch = Frame->Batch();
++			return memo_entry.Buffer;
++		}
++		break;
++	}
+ 	std::unordered_map<const void *, Copy>::iterator found = Copies.find(owner);
+ 	bool created = false;
+ 	if (found == Copies.end()) {
+@@ -484,6 +515,14 @@ SDL_GPUBuffer * SdlResourceMirrors::Buffer(const void * owner, const PosixBuffer
+ 		}
+ 	}
+ 	copy.UsedBatch = Frame->Batch();
++	{
++		BufferMemo &entry = BufferRing[BufferRingNext];
++		entry.Owner = owner;
++		entry.Buffer = copy.Buffer;
++		entry.Version = storage.version();
++		entry.Size = size;
++		BufferRingNext = (BufferRingNext + 1) % RingCapacity;
++	}
+ 	return copy.Buffer;
+ }
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+index 78ad618..a876cc6 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.h
+@@ -118,15 +118,23 @@ private:
+ 	SdlGpuFrame * Frame;
+ 	mutable std::mutex Lock;							///< Copies and Dead: the destroyed hook runs on any thread
+ 	std::unordered_map<const void *, Copy> Copies;
+-	// (1.31.3) Last-resolution memo: draws resolve the same texture slot
+-	// thousands of times a frame, nearly always "found, current".  The
+-	// memo answers those without the hash find and version loop; it is
+-	// keyed on the texture pointer plus a sum of its level versions, and
+-	// the destroyed hook clears it, so a stale answer is impossible.
+-	const void * MemoBase = NULL;
+-	SDL_GPUTexture * MemoTexture = NULL;
+-	uint64_t MemoVersionSum = 0;
+-	unsigned int MemoLevels = 0;
++	// (1.31.3) Last-resolution memo, widened to a ring in c48: draws
++	// resolve the same texture slots thousands of times a frame,
++	// nearly always "found, current", alternating between a handful
++	// of textures the 1-entry memo thrashed on.  A ring hit requires
++	// exactly what the memo required -- same texture, same level
++	// count, same level-version sum, and the copy still mapping to
++	// the same GPU texture -- and advances UsedBatch exactly as the
++	// full path does, so batch-lifetime bookkeeping is unchanged.
++	// The destroyed hook clears matching entries.  Capacity 1 with
++	// gx-nodrawcache.flag = the old memo.  Buffers ring the same way
++	// (they had no memo: every draw paid the hash find).
++	struct TextureMemo { const void *Base = NULL; SDL_GPUTexture *Texture = NULL; uint64_t VersionSum = 0; unsigned int Levels = 0; };
++	struct BufferMemo { const void *Owner = NULL; SDL_GPUBuffer *Buffer = NULL; uint32_t Version = 0; uint32_t Size = 0; };
++	TextureMemo TextureRing[8];
++	BufferMemo BufferRing[8];
++	unsigned int RingCapacity = 1;
++	unsigned int TextureRingNext = 0, BufferRingNext = 0;
+ 	std::vector<Copy> Dead;
+ 	SDL_GPUTexture * WhiteTexture;
+ 	int BcSupported;									///< -1 not asked yet
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.cpp b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.cpp
+new file mode 100644
+index 0000000..fa2df45
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.cpp
+@@ -0,0 +1,44 @@
++// (c48) Sun shadow-caster instancing: the HLSL transform.  See
++// SunInstancing.h for the safety argument.  The matrix construction
++// mirrors the DX11 lean caster path (dx11backend.cpp): four float4
++// rows in WVP memory order, mul(position, float4x4(rows)) -- the
++// same value the cbuffer path computes from the same 16 floats.
++#include "SunInstancing.h"
++
++namespace {
++
++const char MUL_LINE[] = "output.Position = mul(model_position, WorldViewProjection);";
++const char MUL_REPLACEMENT[] =
++	"float4x4 sun_wvp = float4x4(SunInstances[SunFirstInstance + sun_instance * 4 + 0], "
++	"SunInstances[SunFirstInstance + sun_instance * 4 + 1], "
++	"SunInstances[SunFirstInstance + sun_instance * 4 + 2], "
++	"SunInstances[SunFirstInstance + sun_instance * 4 + 3]);\n"
++	"    output.Position = mul(model_position, sun_wvp);";
++const char ENTRY[] = "Output main(Input input)";
++const char ENTRY_REPLACEMENT[] = "Output main(Input input, uint sun_instance : SV_InstanceID)";
++const char DECLARATIONS[] =
++	"StructuredBuffer<float4> SunInstances : register(t0, space0);\n"
++	"cbuffer SunInstanceBase : register(b1, space1) { uint SunFirstInstance; };\n";
++
++size_t count_of(const std::string &text, const char *needle)
++{
++	size_t found = 0;
++	for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++found;
++	return found;
++}
++
++} // namespace
++
++bool Sun_Instanced_Transform_HLSL(std::string &hlsl)
++{
++	if (count_of(hlsl, MUL_LINE) != 1 || count_of(hlsl, ENTRY) != 1) return false;
++	if (hlsl.find("SunInstances") != std::string::npos) return false;
++
++	std::string out = hlsl;
++	out.replace(out.find(MUL_LINE), sizeof(MUL_LINE) - 1, MUL_REPLACEMENT);
++	const size_t entry = out.find(ENTRY);
++	out.replace(entry, sizeof(ENTRY) - 1, ENTRY_REPLACEMENT);
++	out.insert(entry, DECLARATIONS);
++	hlsl = out;
++	return true;
++}
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.h b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.h
+new file mode 100644
+index 0000000..17cb642
+--- /dev/null
++++ b/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SunInstancing.h
+@@ -0,0 +1,168 @@
++// (c48) Sun shadow-caster instancing, pure logic: eligibility, grouping
++// and the HLSL transform.  No SDL, no device state: the device
++// (PosixDevice9) feeds resolved draws in and records what the flush
++// plan says.  Host-testable (see the c48 harness).
++//
++// Why this is safe, in one paragraph: the sun capture writes depth
++// only (no colour target, stencil forced off, ZWRITE forced on).
++// For a caster whose pixel program cannot discard (alpha test off --
++// and the device forces alpha test on for blended casters, so they
++// are excluded by the same check), the depth image depends only on
++// the pipeline's depth state, the vertex/index buffers and ranges,
++// the viewport/scissor, and each vertex's clip position, which the
++// generated vertex program computes as mul(model_position, WVP) and
++// nothing else.  Under LESS/LESSEQUAL the final depth is the minimum
++// surviving fragment depth regardless of draw order.  So casters
++// sharing pipeline+buffers+range+viewport may be drawn as instances
++// of one draw, each instance reading its own WVP (copied verbatim
++// from its own constants) from a storage buffer: same triangles,
++// same clip positions, same depth image.  Anything outside that
++// proof -- skins (staged/dynamic vertices), alpha-tested, blended,
++// cloak/draw-effect, engine programs, water, fans, user pointers,
++// vertex samplers, non-XYZ positions, other depth functions -- is
++// ineligible and records exactly as before.  Every accepted caster
++// also keeps its full old-way draw, so any failure at flush (program,
++// pipeline, buffer) falls back per group and no shadow is ever lost.
++#ifndef SUNINSTANCING_H
++#define SUNINSTANCING_H
++
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++/// Everything eligibility needs, as plain facts the caller reads off
++/// the resolved draw.  All default to the ineligible value.
++struct SunInstanceEligibility
++{
++	bool SunActive = false;
++	bool VertexEngineNone = false;
++	bool PixelEngineNone = false;
++	bool AlphaTest = false;			///< combiner.PixelPipeline.AlphaTestEnabled (blend forces it on under SunActive)
++	bool DrawEffect = false;
++	bool SmokeGlow = false;
++	bool ShadowReceiving = false;
++	bool ZFuncLessOrLessEqual = false;
++	bool Indexed = false;
++	bool ListOrStrip = false;		///< D3DPT_TRIANGLELIST or TRIANGLESTRIP
++	bool Fan = false;
++	bool UserPointers = false;
++	bool StageVertices = false;		///< dynamic/user vertices (skins land here)
++	bool StageIndices = false;
++	bool HasVertexBuffer = false;	///< mirrored static buffers, both sides
++	bool HasIndexBuffer = false;
++	bool VertexSamplers = false;	///< any vertex-stage sampler bound
++	bool VertexConstantsFull = false;	///< VertexConstantsSize == sizeof(SdlVertexConstants)
++	bool WaterVertexConstants = false;	///< b1 already in use
++	bool PositionXYZ = false;		///< FVF position is plain XYZ
++	bool FftWater = false;
++};
++
++inline bool Sun_Instance_Eligible(const SunInstanceEligibility &e)
++{
++	return e.SunActive && e.VertexEngineNone && e.PixelEngineNone
++		&& !e.AlphaTest && !e.DrawEffect && !e.SmokeGlow && !e.ShadowReceiving
++		&& e.ZFuncLessOrLessEqual && e.Indexed && e.ListOrStrip
++		&& !e.Fan && !e.UserPointers && !e.StageVertices && !e.StageIndices
++		&& e.HasVertexBuffer && e.HasIndexBuffer
++		&& !e.VertexSamplers && e.VertexConstantsFull && !e.WaterVertexConstants
++		&& e.PositionXYZ && !e.FftWater;
++}
++
++/// The depth-relevant identity of a caster draw.  Textures, samplers
++/// and pixel constants are deliberately absent: with alpha test off
++/// and a void pixel program they cannot reach the depth image (the
++/// instanced draw binds the template's, which is harmless).
++struct SunInstanceKey
++{
++	const void *Pipeline = NULL;		///< encodes states, programs, formats, depth compare/bias, cull
++	const void *VertexBuffer = NULL;
++	uint32_t VertexOffset = 0;
++	const void *IndexBuffer = NULL;
++	uint32_t IndexOffset = 0;
++	uint32_t IndexSize = 0;
++	uint32_t First = 0;
++	uint32_t Count = 0;
++	int32_t BaseVertex = 0;
++	float Viewport[6] = {};
++	int32_t Scissor[4] = {};
++	uint32_t StencilReference = 0;
++
++	bool operator==(const SunInstanceKey &o) const
++	{
++		return Pipeline == o.Pipeline && VertexBuffer == o.VertexBuffer && VertexOffset == o.VertexOffset
++			&& IndexBuffer == o.IndexBuffer && IndexOffset == o.IndexOffset && IndexSize == o.IndexSize
++			&& First == o.First && Count == o.Count && BaseVertex == o.BaseVertex
++			&& memcmp(Viewport, o.Viewport, sizeof(Viewport)) == 0
++			&& memcmp(Scissor, o.Scissor, sizeof(Scissor)) == 0
++			&& StencilReference == o.StencilReference;
++	}
++};
++
++struct SunInstanceEntry
++{
++	SunInstanceKey Key;
++	float Wvp[16];				///< verbatim from the draw's own SdlVertexConstants
++	uint32_t FallbackIndex;		///< the caller's old-way draw for this caster
++};
++
++struct SunInstanceGroup
++{
++	SunInstanceKey Key;
++	std::vector<uint32_t> Entries;	///< indices into the accumulator's entries, arrival order
++};
++
++class SunInstanceAccumulator
++{
++public:
++	void Add(const SunInstanceKey &key, const float wvp[16], uint32_t fallback_index)
++	{
++		SunInstanceEntry entry;
++		entry.Key = key;
++		memcpy(entry.Wvp, wvp, sizeof(entry.Wvp));
++		entry.FallbackIndex = fallback_index;
++		Entries_.push_back(entry);
++	}
++
++	/// Groups of two or more, in first-arrival order.  Singletons are
++	/// not returned: they record old-way, at zero risk and zero gain.
++	std::vector<SunInstanceGroup> Groups() const
++	{
++		std::vector<SunInstanceGroup> groups;
++		for (uint32_t i = 0; i < Entries_.size(); ++i) {
++			size_t at = groups.size();
++			for (size_t g = 0; g < groups.size(); ++g) {
++				if (groups[g].Key == Entries_[i].Key) { at = g; break; }
++			}
++			if (at == groups.size()) {
++				SunInstanceGroup group;
++				group.Key = Entries_[i].Key;
++				groups.push_back(group);
++			}
++			groups[at].Entries.push_back(i);
++		}
++		std::vector<SunInstanceGroup> multi;
++		for (size_t g = 0; g < groups.size(); ++g) {
++			if (groups[g].Entries.size() >= 2) multi.push_back(groups[g]);
++		}
++		return multi;
++	}
++
++	const std::vector<SunInstanceEntry> &Entries() const { return Entries_; }
++	bool Empty() const { return Entries_.empty(); }
++	void Clear() { Entries_.clear(); }
++
++private:
++	std::vector<SunInstanceEntry> Entries_;
++};
++
++/// Rewrites a generated, already-retargeted ffvertex program into its
++/// instanced form: the one WVP multiply reads the matrix from a
++/// storage buffer indexed by SV_InstanceID plus a b1 base.  Runs
++/// after SDL3_Shader_Retarget (which needs the plain entry signature
++/// for its colour swap), so the inserted declarations carry their
++/// spaces explicitly.  False, leaving hlsl untouched, unless exactly
++/// one multiply and one entry signature are replaced.
++bool Sun_Instanced_Transform_HLSL(std::string &hlsl);
++
++#endif // SUNINSTANCING_H
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 02f5016..f5ba4be 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2693,6 +2693,16 @@ struct WarmupPassState
+ 	unsigned renders, uiWarmed;
+ 	double sweepSpentMs;		// sweep slice spent so far, across frames
+ 	unsigned zeroSweepCalls;	// consecutive sweep calls that uploaded nothing new
++	// (c48) Scene-wait bookkeeping for stages 1-5: when a load was
++	// seen but the scene/view/terrain is not ready yet, the stage
++	// waits (budget clock frozen at sceneBudgetUsed) instead of
++	// vacuous-advancing past its placement.  sceneWaitStart is the
++	// wall time the current wait began; past the grace the stage
++	// advances vacuously as before (a pass with genuinely no scene).
++	Bool sceneWaiting;
++	Bool sceneGraceSpent;	// the one grace expired: later stages vacuous-advance at once
++	UnsignedInt sceneWaitStart;
++	UnsignedInt sceneBudgetUsed;
+ };
+ static WarmupPassState s_warmupPass;
+ static Bool s_warmupLoadSeen = FALSE;
+@@ -2704,6 +2714,12 @@ static const UnsignedInt WARMUP_BUDGET_MS = 30000;
+ // for the next presented frame.  50 ms keeps the frames during the sweep
+ // responsive without stretching the pass over hundreds of frames.
+ static const double WARMUP_SWEEP_FRAME_MS = 50.0;
++// (c48) How long stages 1-5 wait for the scene to become ready after
++// a load was seen, budget clock frozen, before the stage counts as
++// vacuous.  One grace per pass: a shell-only pass still finishes,
++// but a match whose scene arrives a second after loadSeen keeps its
++// placements instead of burning them (1.31.14 pass 1: renders=0).
++static const UnsignedInt WARMUP_SCENE_GRACE_MS = 10000;
+ 
+ static void warmupFinish( const char *why, Bool presentPipelines )
+ {
+@@ -2743,6 +2759,10 @@ static Bool runLoadWarmupStep( W3DView *primaryView )
+ 		s_warmupPass.uiWarmed = 0;
+ 		s_warmupPass.sweepSpentMs = 0.0;
+ 		s_warmupPass.zeroSweepCalls = 0;
++		s_warmupPass.sceneWaiting = FALSE;
++		s_warmupPass.sceneGraceSpent = FALSE;
++		s_warmupPass.sceneWaitStart = 0;
++		s_warmupPass.sceneBudgetUsed = 0;
+ 		s_warmupPass.pipeBefore = 0;
+ 		s_warmupPass.pipeDistinct = 0;
+ 		s_warmupPass.pipeBuildBefore = 0.0;
+@@ -2846,14 +2866,18 @@ static Bool runLoadWarmupStep( W3DView *primaryView )
+ 			return FALSE;
+ 		}
+ 		const Int placement = s_warmupPass.stage - 1;
+-		if ( W3DDisplay::m_3DScene && primaryView && primaryView->get3DCamera() && TheTerrainLogic )
++		Region3D extent;
++		Real mapW = 0, mapH = 0;
++		const Bool sceneReady = W3DDisplay::m_3DScene && primaryView && primaryView->get3DCamera() && TheTerrainLogic;
++		if ( sceneReady )
+ 		{
+-			Region3D extent;
+ 			TheTerrainLogic->getExtent( &extent );
+-			const Real mapW = extent.width();
+-			const Real mapH = extent.height();
+-			if ( mapW > 0 && mapH > 0 )
+-			{
++			mapW = extent.width();
++			mapH = extent.height();
++		}
++		if ( sceneReady && mapW > 0 && mapH > 0 )
++		{
++			s_warmupPass.sceneWaiting = FALSE;
+ 				CameraClass *viewCam = primaryView->get3DCamera();
+ 				Vector2 vpMin, vpMax;
+ 				viewCam->Get_Viewport( vpMin, vpMax );
+@@ -2917,16 +2941,39 @@ static Bool runLoadWarmupStep( W3DView *primaryView )
+ 				}
+ 				// A render that built or deferred, or a Begin_Render that
+ 				// failed, retries the SAME placement next frame.
+-			}
+-			else
+-			{
+-				// No map extent to frame: vacuous, not a failed stage.
+-				++s_warmupPass.stage;
+-			}
+ 		}
+ 		else
+ 		{
+-			// No scene, view, camera or terrain: vacuous, not a failed stage.
++			// (c48) No scene/view/camera/terrain or no map extent yet,
++			// but a load was seen: the scene is usually a second
++			// behind loadSeen, and vacuous-advancing here burned all
++			// five placements without a render (1.31.14 pass 1:
++			// renders=0, the sweep ate the budget).  Wait instead,
++			// budget clock frozen at the wait's start, for one grace
++			// per pass; past it the stage is vacuous as before.
++			const UnsignedInt nowMs = Clock_Milliseconds();
++			if ( !s_warmupPass.sceneGraceSpent )
++			{
++				if ( !s_warmupPass.sceneWaiting )
++				{
++					s_warmupPass.sceneWaiting = TRUE;
++					s_warmupPass.sceneWaitStart = nowMs;
++					s_warmupPass.sceneBudgetUsed = nowMs - s_warmupPass.warmStart;
++					fprintf( stderr, "[warmup] placement %u: scene not ready, waiting (grace %u ms)\n",
++						(unsigned)( placement + 1 ), (unsigned)WARMUP_SCENE_GRACE_MS );
++					fflush( stderr );
++				}
++				if ( nowMs - s_warmupPass.sceneWaitStart <= WARMUP_SCENE_GRACE_MS )
++				{
++					s_warmupPass.warmStart = nowMs - s_warmupPass.sceneBudgetUsed;
++					return FALSE;
++				}
++				s_warmupPass.sceneGraceSpent = TRUE;
++				s_warmupPass.sceneWaiting = FALSE;
++				fprintf( stderr, "[warmup] placement %u: scene grace expired, stage vacuous\n",
++					(unsigned)( placement + 1 ) );
++				fflush( stderr );
++			}
+ 			++s_warmupPass.stage;
+ 		}
+ 		return FALSE;
+@@ -2937,8 +2984,12 @@ static Bool runLoadWarmupStep( W3DView *primaryView )
+ 	// the whole 20 seconds and the sweep starved at 1 texture.
+ 	if ( s_warmupPass.stage == 6 )
+ 	{
++		// (c48) The sweep's remaining budget is the wall-clock
++		// remainder alone.  Subtracting sweepSpentMs as well counted
++		// every sweep millisecond twice (once in the elapsed wall
++		// time, once in the accumulator), ending the sweep early.
+ 		const double remainingMs = (double)WARMUP_BUDGET_MS - (double)( Clock_Milliseconds() - s_warmupPass.warmStart );
+-		const double sliceLeftMs = remainingMs - s_warmupPass.sweepSpentMs;
++		const double sliceLeftMs = remainingMs;
+ 		if ( sliceLeftMs <= 0.0 )
+ 		{
+ 			++s_warmupPass.stage;
+@@ -2963,7 +3014,11 @@ static Bool runLoadWarmupStep( W3DView *primaryView )
+ 			++s_warmupPass.zeroSweepCalls;
+ 		else
+ 			s_warmupPass.zeroSweepCalls = 0;
+-		if ( s_warmupPass.sweepSpentMs >= remainingMs || s_warmupPass.zeroSweepCalls >= 2 )
++		// (c48) End on the wall-clock remainder (recomputed: the
++		// sweep call itself spent some of it), not on the double-
++		// subtracted accumulator.
++		const double remainingAfterMs = (double)WARMUP_BUDGET_MS - (double)( Clock_Milliseconds() - s_warmupPass.warmStart );
++		if ( remainingAfterMs <= 0.0 || s_warmupPass.zeroSweepCalls >= 2 )
+ 			++s_warmupPass.stage;
+ 		return FALSE;
+ 	}
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+index 209a0dc..df01cf8 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/dx11runtime.h
+@@ -402,6 +402,16 @@ bool Sdl_Governor_Recompose_Latched();
+ // is locked at 1.00 and no governor recompose ever runs (the governor
+ // still evaluates and logs every step).  Defined by the SDL GPU frame.
+ bool Sdl_Drs_Opted_In();
++// (c48) Sun shadow-caster instancing opt-in: without gx-shadowinst.flag
++// casters record one draw each, exactly as before.  Re-read at every
++// capture so the device A/B can toggle between captures.  Defined by
++// the SDL GPU frame.
++bool Sdl_Shadow_Instancing_Opted_In();
++// (c48) Record-path caches (constants blocks, mirror rings, pipeline
++// ring, replay uniform content dedupe): byte-identical by
++// construction, on by default; gx-nodrawcache.flag turns them off
++// for a device A/B.  Checked once at launch.
++bool Sdl_Draw_Cache_Enabled();
+ // (c46) Warmup mode (SdlWarmupBudget.cpp): pipelines/programs are being
+ // built one per presented frame.  Declared here, with the other cross-TU
+ // Sdl_ queries, so W3DDisplay can ask without the Render include path.
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.cpp
+index 90a283d..f3592ec 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.cpp
+@@ -453,6 +453,20 @@ void SimpleSceneClass::Unregister(RenderObjClass * obj,RegType for_what)
+  *   3/24/98    GTH : Created.                                                                 *
+  *   4/13/98    NH : Added non-trivial checking (sphere vs. frustum).                          *
+  *=============================================================================================*/
++// (c48) Cull census counters, cumulative since process start; the
++// device deltas them per [draws] window.  File-scope statics: only
++// Cull_Counts (below) reads them outside this file.
++static unsigned long long SdlCullTested = 0, SdlCullRejected = 0, SdlCullForced = 0, SdlCullVisible = 0;
++
++void SimpleSceneClass::Cull_Counts(unsigned long long &tested, unsigned long long &rejected,
++	unsigned long long &forced, unsigned long long &visible)
++{
++	tested = SdlCullTested;
++	rejected = SdlCullRejected;
++	forced = SdlCullForced;
++	visible = SdlCullVisible;
++}
++
+ void SimpleSceneClass::Visibility_Check(CameraClass * camera)
+ {
+ 	RefRenderObjListIterator it(&RenderList);
+@@ -463,11 +477,20 @@ void SimpleSceneClass::Visibility_Check(CameraClass * camera)
+ 
+ 		RenderObjClass * robj = it.Peek_Obj();
+ 
++		// (c48) Cull census for the [cull] line: how many objects the
++		// check tested, culled, force-visible'd and left visible.
++		// Counters only; the visibility decisions are unchanged.
++		++SdlCullTested;
+ 		if (robj->Is_Force_Visible()) {
+ 			robj->Set_Visible(true);
++			++SdlCullForced;
+ 		} else {
+ 			robj->Set_Visible(!camera->Cull_Sphere(robj->Get_Bounding_Sphere()));
++			if (!robj->Is_Really_Visible())
++				++SdlCullRejected;
+ 		}
++		if (robj->Is_Really_Visible())
++			++SdlCullVisible;
+ 
+ 		// Prepare visible objects for LOD:
+ 		if(robj->Is_Really_Visible() && !robj->Is_Ignoring_LOD_Cost()) {
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.h b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.h
+index 16f4339..7f4fd98 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.h
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/scene.h
+@@ -244,6 +244,13 @@ public:
+ 	// beforehand, will be called inside Render().
+ 	virtual void Visibility_Check(CameraClass * camera);
+ 
++	// (c48) Cull census counters (diagnostic only): cumulative
++	// tested/rejected/forced/visible object counts from
++	// Visibility_Check, read by the device's [cull] line.  Global
++	// scope, defined in scene.cpp.
++	static void Cull_Counts(unsigned long long &tested, unsigned long long &rejected,
++		unsigned long long &forced, unsigned long long &visible);
++
+ 	///////////////////////////////////////////////////////////////////////////////////
+ 	//	Point visibility - used by DazzleRenderObj when no custom handler is installed
+ 	///////////////////////////////////////////////////////////////////////////////////
