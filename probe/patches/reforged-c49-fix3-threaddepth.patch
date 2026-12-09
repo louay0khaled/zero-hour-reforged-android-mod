@@ -13,10 +13,10 @@ index 494e915..334b795 100644
 +	// transition, and the machine is left in a state whose fields were already
 +	// advanced past their end (1.31.18: FollowWaypointPath with a NULL waypoint).
 +	thread_local static Int checkfortransitionsnum = 0;
- 
+ 	
  	StIncrementer inc(checkfortransitionsnum);
- 	if (checkfortransitionsnum >= 20)
-@@ -212,7 +217,12 @@ StateReturnType State::friend_checkForSleepTransitions( StateReturnType status )
+ 	if (checkfortransitionsnum >= 20) 
+@@ -212,7 +217,12 @@ StateReturnType State::friend_checkForTransitions( StateReturnType status )
   */
  StateReturnType State::friend_checkForSleepTransitions( StateReturnType status )
  {
@@ -27,9 +27,9 @@ index 494e915..334b795 100644
 +	// transition, and the machine is left in a state whose fields were already
 +	// advanced past their end (1.31.18: FollowWaypointPath with a NULL waypoint).
 +	thread_local static Int checkfortransitionsnum = 0;
- 
+ 	
  	StIncrementer inc(checkfortransitionsnum);
- 	if (checkfortransitionsnum >= 20)
+ 	if (checkfortransitionsnum >= 20) 
 diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
 index b0f2e27..f4d758a 100644
 --- a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
@@ -45,4 +45,4 @@ index b0f2e27..f4d758a 100644
 +		return STATE_FAILURE;
  
  	getMachine()->setGoalPosition(m_currentWaypoint->getLocation());
- 
+ 	
