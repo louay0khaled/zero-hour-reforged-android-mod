@@ -1,0 +1,49 @@
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/StateMachine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/StateMachine.cpp
+index 494e915..334b795 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/StateMachine.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/StateMachine.cpp
+@@ -119,7 +119,12 @@ std::vector<StateID> * State::getTransitions( void )
+  */
+ StateReturnType State::friend_checkForTransitions( StateReturnType status )
+ {
+-	static Int checkfortransitionsnum = 0;
++	// c49-fix3: per-thread recursion depth.  A plain static is shared by every
++	// parallel-logic worker: concurrent transitions inflate (and, through lost
++	// updates, permanently drift) the count, the >= 20 bail then skips a real
++	// transition, and the machine is left in a state whose fields were already
++	// advanced past their end (1.31.18: FollowWaypointPath with a NULL waypoint).
++	thread_local static Int checkfortransitionsnum = 0;
+ 
+ 	StIncrementer inc(checkfortransitionsnum);
+ 	if (checkfortransitionsnum >= 20)
+@@ -212,7 +217,12 @@ StateReturnType State::friend_checkForSleepTransitions( StateReturnType status )
+  */
+ StateReturnType State::friend_checkForSleepTransitions( StateReturnType status )
+ {
+-	static Int checkfortransitionsnum = 0;
++	// c49-fix3: per-thread recursion depth.  A plain static is shared by every
++	// parallel-logic worker: concurrent transitions inflate (and, through lost
++	// updates, permanently drift) the count, the >= 20 bail then skips a real
++	// transition, and the machine is left in a state whose fields were already
++	// advanced past their end (1.31.18: FollowWaypointPath with a NULL waypoint).
++	thread_local static Int checkfortransitionsnum = 0;
+ 
+ 	StIncrementer inc(checkfortransitionsnum);
+ 	if (checkfortransitionsnum >= 20)
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
+index b0f2e27..f4d758a 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIStates.cpp
+@@ -4962,6 +4962,11 @@ StateReturnType AIFollowWaypointPathState::update()
+ 	if (obj == NULL || ai == NULL)
+ 		return STATE_FAILURE;
+ 
++	// c49-fix3: onEnter already fails the state on a NULL waypoint; update must
++	// not assume the entry invariant survived (a skipped transition under
++	// parallel logic left exactly that behind - 1.31.18 boot-match crash).
++	if (m_currentWaypoint == NULL)
++		return STATE_FAILURE;
+ 
+ 	getMachine()->setGoalPosition(m_currentWaypoint->getLocation());
+ 
+
