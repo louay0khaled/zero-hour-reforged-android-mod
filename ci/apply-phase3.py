@@ -550,32 +550,99 @@ public class RfxGameActivity extends SDLActivity {
         requestFastestDisplayMode();
     }
 
-    // (1.31.4) A 120 Hz panel left in its 60 Hz default mode caps the
-    // game at 60 however fast it renders (the 1.31.3 logs read "vsync
-    // at 60 Hz" on a 120 Hz phone).  Ask Android for the fastest mode
-    // at the panel's own size; the engine makes the matching SDL
-    // request, and its governor then budgets 8.3 ms a picture.
+    // (1.31.4, hardened c49) A 120 Hz panel left in its 60 Hz
+    // default mode caps the game at 60 however fast it renders
+    // (the 1.31.3 logs read "vsync at 60 Hz" on a 120 Hz phone).
+    // Ask Android for the fastest mode at the panel's own size;
+    // the engine makes the matching SDL request
+    // (SdlGpuFrame::Pin_Fastest_Display_Mode, c49) and its
+    // governor budgets the pinned rate.  The pre-c49 one-shot
+    // request raced SurfaceFlinger's asynchronous mode
+    // application and was never re-asserted, so the same build
+    // landed on 60 Hz one launch and 90 Hz the next (1.31.16
+    // device logs); the preference is now rewritten on every
+    // resume and focus gain, with every candidate mode logged.
+    // gx-nofastmode.flag restores the pre-c49 behaviour exactly.
+    private boolean fastModeKillSwitch() {
+        try {
+            java.io.File userDir = userDataDir(this);
+            if (userDir == null) return false;
+            if (new java.io.File(userDir, "gx-nofastmode.flag").exists()) return true;
+            java.io.File parent = userDir.getParentFile();
+            return parent != null
+                && new java.io.File(parent, "gx-nofastmode.flag").exists();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private void requestFastestDisplayMode() {
         try {
             android.view.Display display = getWindowManager().getDefaultDisplay();
             android.view.Display.Mode current = display.getMode();
             android.view.Display.Mode best = current;
+            final boolean legacy = fastModeKillSwitch();
             for (android.view.Display.Mode mode : display.getSupportedModes()) {
-                if (mode.getPhysicalWidth() == current.getPhysicalWidth()
-                        && mode.getPhysicalHeight() == current.getPhysicalHeight()
-                        && mode.getRefreshRate() > best.getRefreshRate()) {
+                if (!legacy) {
+                    Log.i(TAG, "display mode candidate: id=" + mode.getModeId()
+                        + " " + mode.getPhysicalWidth() + "x" + mode.getPhysicalHeight()
+                        + " @" + mode.getRefreshRate() + "Hz");
+                }
+                // (c49) Orientation-insensitive size match: a
+                // portrait-native panel lists 720x1640 while the
+                // landscape window composes at 1640x720, so a
+                // strict match can miss every fast mode when the
+                // current mode is reported rotated.
+                boolean sameSize = legacy
+                    ? (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                        && mode.getPhysicalHeight() == current.getPhysicalHeight())
+                    : ((mode.getPhysicalWidth() == current.getPhysicalWidth()
+                            && mode.getPhysicalHeight() == current.getPhysicalHeight())
+                        || (mode.getPhysicalWidth() == current.getPhysicalHeight()
+                            && mode.getPhysicalHeight() == current.getPhysicalWidth()));
+                if (sameSize && mode.getRefreshRate() > best.getRefreshRate()) {
                     best = mode;
                 }
             }
-            if (best.getModeId() != current.getModeId()) {
-                android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
-                attrs.preferredDisplayModeId = best.getModeId();
-                getWindow().setAttributes(attrs);
-                Log.i(TAG, "display mode " + best.getRefreshRate() + " Hz requested");
-                markGameStage("display-mode-" + Math.round(best.getRefreshRate()) + "hz");
+            // (c49) Always write the preference, even when best is
+            // already current: SurfaceFlinger applies
+            // preferredDisplayModeId asynchronously and an OEM
+            // refresh policy can drift the display after onCreate.
+            // Rewriting the same value is harmless and makes the
+            // onResume/focus re-assertions below real.  The legacy
+            // best!=current guard survives only under the flag.
+            if (legacy && best.getModeId() == current.getModeId()) {
+                return;
             }
+            android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
+            attrs.preferredDisplayModeId = best.getModeId();
+            getWindow().setAttributes(attrs);
+            Log.i(TAG, "display mode " + best.getRefreshRate() + " Hz requested"
+                + " (current " + current.getRefreshRate() + " Hz)");
+            markGameStage("display-mode-" + Math.round(best.getRefreshRate()) + "hz");
         } catch (Throwable t) {
             Log.w(TAG, "display mode request unavailable", t);
+        }
+    }
+
+    // (c49) Re-assert the fastest-mode preference whenever the
+    // game returns to the foreground: a lock screen, an app
+    // switch or an OEM refresh-policy change can reset the
+    // display mode, and the pre-c49 one-shot onCreate request
+    // never corrected it.
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!fastModeKillSwitch()) {
+            requestFastestDisplayMode();
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !fastModeKillSwitch()) {
+            requestFastestDisplayMode();
         }
     }
 
