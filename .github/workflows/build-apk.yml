@@ -514,6 +514,9 @@ jobs:
           # culling, present-mode pinning, async pipeline builds.
           git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c49-maxround.patch"
           git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c49-maxround.patch"
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c49-fix2-holder.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c49-fix2-holder.patch"
+          grep -q 'm_mpo && m_mpo->isBorrowedForParallel' "$SRC/GeneralsMD/Code/GameEngine/Include/Common/GameMemory.h"
           grep -q "gx-noparallel" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/ParallelLogic.cpp"
           grep -q "gx-jobthreads1" "$SRC/GeneralsMD/Code/GameEngine/Source/Common/System/JobSystem.cpp"
           grep -q "gx-noterrainbatch" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp"
