@@ -46,4 +46,3 @@ index b0f2e27..f4d758a 100644
  
  	getMachine()->setGoalPosition(m_currentWaypoint->getLocation());
  
-
