@@ -509,6 +509,24 @@ jobs:
           ! grep -q "dx8texman.h" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Warmup.cpp"
           grep -q "__attribute__((weak)) void Direct3D11_Register_Post_Finish" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9WeakFallbacks.cpp"
           grep -q "c48-fix1" "$SRC/GeneralsMD/Code/CMakeLists.txt"
+          set -e
+          # (c49) Maximum-benefit round: parallel logic, terrain batching, sub-model
+          # culling, present-mode pinning, async pipeline builds.
+          git -C "$SRC" apply --check "$PWD/reforged-overlay/probe/patches/reforged-c49-maxround.patch"
+          git -C "$SRC" apply "$PWD/reforged-overlay/probe/patches/reforged-c49-maxround.patch"
+          grep -q "gx-noparallel" "$SRC/GeneralsMD/Code/GameEngine/Source/GameLogic/System/ParallelLogic.cpp"
+          grep -q "gx-jobthreads1" "$SRC/GeneralsMD/Code/GameEngine/Source/Common/System/JobSystem.cpp"
+          grep -q "gx-noterrainbatch" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp"
+          grep -q "gx-nocull2" "$SRC/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/hlod.cpp"
+          grep -q "Pin_Fastest_Display_Mode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "Sdl_Choose_Fastest_Mode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlFastMode.h"
+          grep -q "SDL_SetWindowFullscreenMode" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "present supports: vsync=1" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "keeping the SDL claim default" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp"
+          grep -q "Sdl_Choose_Fastest_Mode(panel, 3, &desktop).Index == 2" "$SRC/GeneralsMD/Code/Tests/test_sdl_gpu_frame.cpp"
+          grep -q "gx-noasyncpipe" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/SdlAsyncBuild.cpp"
+          grep -q "subrejected" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp"
+          grep -q "asyncq" "$SRC/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp"
       # v1.29.1 trim (owner's order, 2026-11-21): the n60/pure-60 line's
       # checkout, DXVK submodule and patch step are DELETED -- the pure-60
       # build has been skipped since v1.20 and nothing else consumed them.
@@ -596,6 +614,13 @@ jobs:
           grep -q "buildControlSchemeSection" android/app/src/main/java/com/generalsx/zerohour/SetupActivity.java
           grep -q "buildHdTexturesSection" android/app/src/main/java/com/generalsx/zerohour/SetupActivity.java
           grep -q "setLabelFor" android/app/src/main/java/com/generalsx/zerohour/UiKit.java
+          set -e
+          # (c49c) phase3: fastest-mode request re-asserted on resume/focus, candidates
+          # logged, gx-nofastmode.flag restores the pre-c49 one-shot request.
+          grep -q "fastModeKillSwitch" ci/apply-phase3.py
+          grep -q "display mode candidate" ci/apply-phase3.py
+          grep -q "onWindowFocusChanged" ci/apply-phase3.py
+          grep -q "gx-nofastmode.flag" ci/apply-phase3.py
 
       # v1.16, engine half: the second checkout takes the n60 patch
       # set ONLY (foundations with the GlobalData hunk excluded, the
