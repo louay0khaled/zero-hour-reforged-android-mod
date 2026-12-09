@@ -617,10 +617,10 @@ jobs:
           set -e
           # (c49c) phase3: fastest-mode request re-asserted on resume/focus, candidates
           # logged, gx-nofastmode.flag restores the pre-c49 one-shot request.
-          grep -q "fastModeKillSwitch" ci/apply-phase3.py
-          grep -q "display mode candidate" ci/apply-phase3.py
-          grep -q "onWindowFocusChanged" ci/apply-phase3.py
-          grep -q "gx-nofastmode.flag" ci/apply-phase3.py
+          grep -q "fastModeKillSwitch" reforged-overlay/ci/apply-phase3.py
+          grep -q "display mode candidate" reforged-overlay/ci/apply-phase3.py
+          grep -q "onWindowFocusChanged" reforged-overlay/ci/apply-phase3.py
+          grep -q "gx-nofastmode.flag" reforged-overlay/ci/apply-phase3.py
 
       # v1.16, engine half: the second checkout takes the n60 patch
       # set ONLY (foundations with the GlobalData hunk excluded, the
